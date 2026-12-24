@@ -1,5 +1,6 @@
 """Tests for reactiontools.tools_geometry."""
 
+import re
 import warnings
 from typing import Any
 
@@ -1550,6 +1551,15 @@ class TestSeedMinimaFromTs:
             warnings.simplefilter("ignore", SeedWarning)
             with pytest.raises(RuntimeError, match="raised on all"):
                 seed_minima_from_ts(hop_ts, _FailsAfterPricing(), n_directions=2)
+
+    def test_each_failure_says_how_many_relaxations_are_left(
+        self, hop_ts: Atoms
+    ) -> None:
+        with pytest.warns(SeedWarning) as caught, pytest.raises(RuntimeError):
+            seed_minima_from_ts(hop_ts, _FailsAfterPricing(), n_directions=2)
+
+        messages = " ".join(str(warning.message) for warning in caught)
+        assert re.findall(r"(\d) of 4 relaxations still", messages) == list("3210")
 
     def test_one_failed_relaxation_does_not_lose_the_others(
         self, hop_ts: Atoms

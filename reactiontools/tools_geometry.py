@@ -1921,6 +1921,7 @@ def seed_minima_from_ts(
     n_stalled = 0
     n_unconverged = 0
     n_failed = 0
+    n_started = 0
     last_failure: Exception | None = None
 
     for direction in range(n_directions):
@@ -1931,6 +1932,7 @@ def seed_minima_from_ts(
         for sign in signs:
             side = "plus" if sign > 0 else "minus"
             what = f"Rattle {direction} ({side}) relaxation"
+            n_started += 1
 
             image = ts.copy()
             # Whether the transition state converged says nothing about a
@@ -1967,8 +1969,9 @@ def seed_minima_from_ts(
                 n_failed += 1
                 landed.append(None)
                 warnings.warn(
-                    f"{what} failed with {type(exc).__name__}: {exc}. Carrying "
-                    f"on with the remaining {n_relaxations - 1} relaxations.",
+                    f"{what} failed with {type(exc).__name__}: {exc}. Skipping "
+                    f"it, with {n_relaxations - n_started} of {n_relaxations} "
+                    f"relaxations still to run.",
                     SeedWarning,
                     stacklevel=2,
                 )

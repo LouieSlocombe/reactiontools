@@ -77,6 +77,12 @@ keeps its name and its meaning.
   `ValueError` before writing, and reads files with blank lines between frames.
 - `estimate_path_lambda(length_unit="A")` warns about the same paths as `"nm"`,
   and `read_xyz` refuses an atom with fewer than three coordinates.
+- The interior images of a new band no longer inherit `info["converged"]` from
+  the relaxed end state they were copied from. A band read back from its
+  trajectory claimed to have converged whether it had or not.
+- `optimise_ts` prints its starting energy to three decimals rather than three
+  significant figures, and `seed_minima_from_ts` counts the relaxations that
+  are left when one fails.
 - `plumed_calculator` puts the original calculator back when PLUMED rejects its
   input, not only once the block has been entered.
 

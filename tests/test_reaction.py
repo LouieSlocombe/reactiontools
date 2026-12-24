@@ -1,6 +1,7 @@
 """Tests for reactiontools.tools_reaction."""
 
 import os
+import re
 import socket
 import warnings
 from collections.abc import Callable, Iterable
@@ -927,6 +928,24 @@ class TestOptimiseNeb:
         images = optimise_neb(neb, fmax=0.5, steps=200)
 
         assert all(image.info["converged"] for image in images)
+
+    @pytest.mark.parametrize("geo_int", [False, True])
+    def test_a_band_on_disk_does_not_pass_for_converged(
+        self, calc: EMT, endpoints: tuple[Atoms, Atoms], geo_int: bool
+    ) -> None:
+        # The end states were relaxed and say so; the images made out of them
+        # were not, and the trajectory is written before anyone knows better.
+        reactant, product = endpoints
+        for end_state in endpoints:
+            end_state.info["converged"] = True
+        neb = prepare_neb(reactant, product, calc, n_images=5, geo_int=geo_int)
+
+        with pytest.warns(ConvergenceWarning):
+            optimise_neb(neb, fmax=0.001, steps=1, ts_traj="band.traj")
+
+        on_disk = read("band.traj", index="-5:")
+        assert len(on_disk) == 5
+        assert all("converged" not in image.info for image in on_disk[1:-1])
 
     def test_raises_instead_when_asked(
         self, calc: EMT, endpoints: tuple[Atoms, Atoms]
@@ -2163,6 +2182,20 @@ class TestOptimiseTs:
         optimise_ts(water, calc, fmax=0.5, steps=2)
 
         assert water.positions == pytest.approx(before)
+
+    def test_prints_the_whole_of_a_large_energy(
+        self, water: Atoms, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        class TotalEnergy(EMT):
+            """Energies the size a DFT code reports, not EMT's few eV."""
+
+            def calculate(self, *args: Any, **kwargs: Any) -> None:
+                super().calculate(*args, **kwargs)
+                self.results["energy"] -= 2075.0
+
+        optimise_ts(water, TotalEnergy(), fmax=0.5, steps=1)
+
+        assert re.search(r"Initial energy: -207\d\.\d{3} eV", capsys.readouterr().out)
 
     def test_records_convergence_on_the_result(self, calc: EMT, water: Atoms) -> None:
         ts = optimise_ts(water, calc, fmax=0.5, steps=2)

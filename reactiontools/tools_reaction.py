@@ -501,6 +501,11 @@ def _build_band(
             + [product]
         )
 
+    for image in neb_images[1:-1]:
+        # Copied from an end state along with the rest of its info, where it
+        # says that end state was relaxed. Nothing has relaxed this image.
+        image.info.pop("converged", None)
+
     neb = NEB(
         neb_images,
         climb=climb,
@@ -1686,8 +1691,8 @@ def optimise_ts(
     ts_image = ts_image.copy()
     ts_image.calc = calc
 
-    print(f"Initial energy: {ts_image.get_potential_energy():.3} eV", flush=True)
-    print(f"Initial max force: {get_fmax(ts_image):.3} eV/A", flush=True)
+    print(f"Initial energy: {ts_image.get_potential_energy():.3f} eV", flush=True)
+    print(f"Initial max force: {get_fmax(ts_image):.3f} eV/A", flush=True)
 
     sella_ts = Sella(
         ts_image,
@@ -1816,6 +1821,11 @@ def get_vibrations(atoms: Atoms, calc: Calculator) -> np.ndarray:
     Mostly used to characterise a stationary point: a minimum has all-real
     frequencies, while a transition state from :func:`optimise_ts` should show
     exactly one imaginary mode, which ASE reports as a complex number.
+
+    Nothing is projected out, so a free molecule also returns its six rigid
+    motions (five if it is linear). Those are zero in principle; in practice
+    they come out as up to some tens of cm⁻¹, and any of them may be imaginary.
+    Leave them out of the count.
 
     The displacement cache ASE writes is removed before and after the run, so
     a stale cache from an earlier geometry cannot silently be reused.
