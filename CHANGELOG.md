@@ -55,6 +55,21 @@ keeps its name and its meaning.
   `units="plumed"`, and any value passed explicitly, are unchanged.
 - The same builders measure a periodic `ase.Atoms` to the nearest image. A
   hydrogen bond across a cell boundary sized its walls from the cell instead.
+- **`orca_gold_standard` names a fitting basis.** With `aux_basis=None` the
+  RI-MP2 and DLPNO-CCSD(T) stages were given none, on the belief that ORCA
+  would choose, and it does not. Each orbital basis is now paired with its own
+  `/C` set.
+- **`orca_gold_standard(reuse=True)` no longer returns another job's energies.**
+  Any finished stage in the directory was read back, whatever molecule, charge,
+  solvent or method it had been run with. It now raises `ValueError` saying what
+  differs, and leaves the finished output alone. Changing `n_procs` or
+  `maxcore` is still fine.
+- Saddle searches ask ORCA for a numerical starting Hessian where the method has
+  no analytic one: wB97M-V in `orca_calculator` (`recalc_hess` and the `irc`
+  task included) and native xTB in `orca_gold_standard`.
+- `orca_gold_standard` reports the imaginary modes of the final structure only,
+  not also those of a Hessian printed earlier in the same output, and
+  `orca_calc_preset` puts `blocks_extra` on a line of its own.
 - `plumed_calculator` puts the original calculator back when PLUMED rejects its
   input, not only once the block has been entered.
 
