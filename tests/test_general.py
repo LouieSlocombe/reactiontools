@@ -135,6 +135,25 @@ def test_version_is_a_string() -> None:
     assert reactiontools.__version__.count(".") == 2
 
 
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("CITATION.cff", "\nversion: {}\n"),
+        ("CITATIONS.bib", "\n  version = {{{}}},\n"),
+        ("CHANGELOG.md", "\n## [{}] \u2014 "),
+    ],
+)
+def test_release_metadata_matches_the_version(filename: str, expected: str) -> None:
+    """Bumping ``__version__`` has to bring the changelog and citations along.
+
+    1.1.0 went out with its changes still filed under Unreleased and the
+    citation files naming 1.0.0; nothing else in CI compares them.
+    """
+    text = (_PACKAGE.parent / filename).read_text(encoding="utf-8")
+
+    assert expected.format(reactiontools.__version__) in text
+
+
 def test_all_names_are_importable() -> None:
     """Everything advertised in __all__ must actually be re-exported."""
     missing = [

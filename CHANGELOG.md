@@ -8,6 +8,24 @@ keeps its name and its meaning.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Parallel and threaded bands work on ASE 3.30.** That release asks a band's
+  endpoints for their forces on every step, which the fixed-energy calculator
+  pinning them did not provide, so `prepare_parallel_neb`,
+  `prepare_threaded_neb` and `restart_parallel_neb` all raised
+  `PropertyNotImplementedError`. The endpoints now answer that their forces are
+  unknown; none are written to the trajectory, as before.
+- **`summarise_neb` and `plot_neb` no longer flatten a band whose images share
+  one calculator.** A shared calculator holds only the last result it computed,
+  and that one energy was reported for every image, giving a barrier of zero.
+  Those images are now evaluated individually.
+- `prepare_neb` raises the same `ValueError` as the parallel and threaded
+  builders when asked for fewer than three images, rather than an `IndexError`
+  from inside ASE.
+
+## [1.1.0] — 2026-10-07
+
 ### Added
 
 - **The saddle-point searches are part of the package.** `optimise_ts`,
@@ -190,7 +208,8 @@ this is what makes `pip install reactiontools` possible at all.
   `optimise_irc` and `sella_ts_search` use it, they import it on demand, and
   each raises an `ImportError` carrying the install command when it is missing:
   `pip install git+https://github.com/LouieSlocombe/sella.git`. Everything else
-  works without it. (Superseded in Unreleased: it is part of the package now.)
+  works without it. (Superseded in 1.1.0: it is part of the package now.)
 
-[Unreleased]: https://github.com/LouieSlocombe/reactiontools/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/LouieSlocombe/reactiontools/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/LouieSlocombe/reactiontools/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/LouieSlocombe/reactiontools/releases/tag/v1.0.0
