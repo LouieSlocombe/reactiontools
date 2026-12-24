@@ -630,6 +630,13 @@ class TestPrepareNeb:
         assert isinstance(neb, NEB)
         assert len(neb.images) == 5
 
+    @pytest.mark.parametrize("geo_int", [True, False])
+    def test_rejects_a_band_with_no_interior(
+        self, calc: EMT, endpoints: tuple[Atoms, Atoms], geo_int: bool
+    ) -> None:
+        with pytest.raises(ValueError, match="n_images must be at least 3"):
+            prepare_neb(*endpoints, calc, n_images=2, geo_int=geo_int)
+
     def test_endpoints_are_preserved(
         self, calc: EMT, endpoints: tuple[Atoms, Atoms]
     ) -> None:
@@ -2017,6 +2024,33 @@ class TestSummariseNeb:
 
         assert len(summary.energies) == len(chain)
         assert np.all(np.isfinite(summary.energies))
+
+    def test_images_sharing_a_calculator_keep_their_own_energies(
+        self, calc: EMT
+    ) -> None:
+        """Regression: a shared calculator holds only its last result.
+
+        Every image reported that one number, so the band came back flat.
+        """
+        band, expected = [], []
+        for stretch in (0.0, 0.2, 0.1):
+            image = molecule("H2O")
+            image.positions[1, 1] += stretch
+            image.calc = calc
+            expected.append(image.get_potential_energy())
+            band.append(image)
+        assert np.ptp(expected) > 0.1
+
+        assert summarise_neb(band).energies == pytest.approx(expected)
+        assert summarise_neb(band, EMT()).energies == pytest.approx(expected)
+
+    def test_a_band_moved_for_plotting_keeps_its_stored_energies(
+        self, band: list[Atoms]
+    ) -> None:
+        for image in band:
+            image.positions += [1.0, 2.0, 3.0]
+
+        assert summarise_neb(band).energies == pytest.approx([1.0, 3.5, 2.0])
 
     def test_prints_a_readable_summary(self, band: list[Atoms]) -> None:
         text = str(summarise_neb(band))

@@ -41,6 +41,7 @@ from typing import Any, TextIO
 import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import Calculator
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.calculators.socketio import SocketIOCalculator
 from ase.io import read
 from ase.mep import NEB
@@ -443,8 +444,9 @@ def _build_band(
 ) -> NEB:
     """Build an interpolated NEB whose images carry no calculators yet.
 
-    Shared by :func:`prepare_neb` and :func:`prepare_parallel_neb`, which
-    differ only in how they attach calculators afterwards.
+    Shared by :func:`prepare_neb`, :func:`prepare_parallel_neb` and
+    :func:`prepare_threaded_neb`, which differ only in how they attach
+    calculators afterwards.
 
     Parameters
     ----------
@@ -472,7 +474,17 @@ def _build_band(
     -------
     ase.mep.NEB
         Interpolated band with ``image.calc`` still ``None`` throughout.
+
+    Raises
+    ------
+    ValueError
+        If ``n_images`` is less than three.
     """
+    if n_images < 3:
+        raise ValueError(
+            f"n_images must be at least 3 to leave an interior image to "
+            f"relax, got {n_images}"
+        )
     if geo_int:
         # Just the two end states: geodesic_interpolate bisects its way up to
         # n_images itself. Handing it a list already n_images long -- padded
@@ -646,7 +658,7 @@ def prepare_neb(
     calc : ase.calculators.Calculator
         Calculator copied onto each NEB image.
     n_images : int, optional
-        Total number of images, including endpoints.
+        Total number of images, including endpoints. Must be at least three.
     climb : bool, optional
         Enable the climbing-image NEB variant.
     rm_ro_trans : bool, optional
@@ -672,6 +684,11 @@ def prepare_neb(
     -------
     ase.mep.NEB
         Configured NEB object.
+
+    Raises
+    ------
+    ValueError
+        If ``n_images`` is less than three.
     """
     neb = _build_band(
         reactant,
@@ -1205,11 +1222,6 @@ def prepare_parallel_neb(
         # The sockets are shut by now, but the band carries its energies.
         ts = get_ts_image(images)
     """
-    if n_images - 2 < 1:
-        raise ValueError(
-            f"n_images must be at least 3 to leave an interior image to "
-            f"relax, got {n_images}"
-        )
     _require_single_rank("prepare_parallel_neb")
 
     # Read the endpoint energies before copying: Atoms.copy() drops the
@@ -1310,11 +1322,6 @@ def prepare_threaded_neb(
         neb = prepare_threaded_neb(reactant, product, make_calc, n_images=7)
         images = optimise_neb(neb, fmax=0.05)
     """
-    if n_images - 2 < 1:
-        raise ValueError(
-            f"n_images must be at least 3 to leave an interior image to "
-            f"relax, got {n_images}"
-        )
     _require_single_rank("prepare_threaded_neb")
 
     # Read the endpoint energies before copying: Atoms.copy() drops the
@@ -1439,24 +1446,33 @@ def _get_energy(image: Atoms, calc: Calculator | None) -> float:
     without one gets its own deepcopy of ``calc``, so images never share
     calculator state.
 
+    A live calculator only counts as carrying the energy while its result
+    still belongs to this image. Images that share one all see whichever
+    result it computed last, which would flatten the whole profile to a single
+    number; those are evaluated afresh. A stored single-point result is taken
+    as it is even if the image has since moved, because the usual reason is a
+    band centred or aligned for plotting, which leaves the energy alone.
+
     Parameters
     ----------
     image : ase.Atoms
         Image whose energy is wanted.
     calc : ase.calculators.Calculator or None
-        Fallback calculator for images that carry no energy.
+        Fallback calculator for images that carry no energy. Without one,
+        the image's own calculator is run instead.
 
     Returns
     -------
     float
         Potential energy in eV.
     """
-    if image.calc is not None:
-        try:
-            return image.calc.results["energy"]
-        except (AttributeError, KeyError):
-            pass
-    image.calc = copy.deepcopy(calc)
+    energy = _cached_energy(image)
+    if energy is None and isinstance(image.calc, SinglePointCalculator):
+        energy = image.calc.results.get("energy")
+    if energy is not None:
+        return energy
+    if calc is not None:
+        image.calc = copy.deepcopy(calc)
     return image.get_potential_energy()
 
 
