@@ -849,9 +849,12 @@ class _FixedEnergy(Calculator):
     an energy once the atoms have moved. Rigid-body motion leaves the energy
     unchanged, so returning the stored value stays correct.
 
-    Forces are deliberately not implemented — the band only ever asks the
-    endpoints for their energy, and writing zeros to the trajectory would
-    claim a converged minimum that was never verified.
+    Forces are deliberately not among the implemented properties, so none are
+    written to the trajectory: zeros there would claim a converged minimum
+    that was never verified. ASE 3.30 and later nonetheless ask each endpoint
+    for its forces on every call, discarding the answer, so
+    :meth:`get_forces` returns NaN rather than raising and taking the band
+    down with it.
     """
 
     implemented_properties = ["energy", "free_energy"]
@@ -889,6 +892,22 @@ class _FixedEnergy(Calculator):
         """
         super().calculate(atoms, properties, system_changes or [])
         self.results = {"energy": self.energy, "free_energy": self.energy}
+
+    def get_forces(self, atoms: Atoms) -> np.ndarray:
+        """Answer that the forces are unknown, without evaluating anything.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms
+            Structure being asked about, which sets the shape.
+
+        Returns
+        -------
+        numpy.ndarray
+            NaN for every component, of shape ``(n_atoms, 3)``. Not stored in
+            ``results``, so nothing downstream can mistake it for a result.
+        """
+        return np.full((len(atoms), 3), np.nan)
 
 
 def _cached_energy(atoms: Atoms) -> float | None:

@@ -14,7 +14,6 @@ import numpy as np
 import pytest
 from ase import Atoms
 from ase.build import add_adsorbate, fcc100, molecule
-from ase.calculators.calculator import PropertyNotImplementedError
 from ase.calculators.emt import EMT
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.calculators.socketio import PySocketIOClient, SocketIOCalculator
@@ -1430,8 +1429,29 @@ class TestPrepareConcurrentNeb:
             endpoint.rotate(30, "z")
             endpoint.positions += [1.0, 2.0, 3.0]
             assert endpoint.get_potential_energy() == pytest.approx(before)
-            with pytest.raises(PropertyNotImplementedError):
-                endpoint.get_forces()
+            # ASE 3.30 asks the endpoints for forces, so they have to answer,
+            # but with "unknown" rather than with a converged-looking zero.
+            assert np.isnan(endpoint.get_forces()).all()
+            assert "forces" not in endpoint.calc.results
+
+    def test_pinned_endpoints_write_no_forces_to_the_trajectory(
+        self,
+        concurrent_neb_builder: Callable[..., AbstractContextManager[NEB]],
+        evaluated_endpoints: tuple[Atoms, Atoms],
+    ) -> None:
+        with concurrent_neb_builder(
+            *evaluated_endpoints,
+            lambda index: EMT(),
+            n_images=5,
+            geo_int=False,
+            rm_ro_trans=False,
+        ) as neb:
+            images = optimise_neb(neb, fmax=0.05, steps=200, logfile=None)
+
+        for endpoint in (images[0], images[-1]):
+            assert "energy" in endpoint.calc.results
+            assert "forces" not in endpoint.calc.results
+        assert all("forces" in image.calc.results for image in images[1:-1])
 
     def test_leaves_the_callers_endpoints_alone(
         self,
