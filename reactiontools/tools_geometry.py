@@ -38,6 +38,7 @@ from ase.data import covalent_radii
 from ase.neighborlist import NeighborList, natural_cutoffs
 from ase.optimize import BFGS
 
+from .tools_geodesic import _kabsch_rotation
 from .tools_reaction import (
     _cached_energy,
     _check_converged,
@@ -199,16 +200,10 @@ def kabsch_transform(
     mobile_centred = mobile - mobile_centre
     reference_centred = reference - reference_centre
 
-    covariance = (mobile_centred * fit_weights[:, None]).T @ reference_centred
-    left, _singular_values, right_transpose = np.linalg.svd(covariance)
-    rotation = left @ right_transpose
-
-    # Kabsch's unconstrained orthogonal fit may be a reflection. Negating one
-    # singular vector chooses the best proper rotation instead.
-    if np.linalg.det(rotation) < 0.0:
-        left[:, -1] *= -1.0
-        rotation = left @ right_transpose
-
+    # Weighting one side is enough: the fit only ever sees the covariance.
+    rotation = _kabsch_rotation(
+        reference_centred, mobile_centred * fit_weights[:, None]
+    )
     translation = reference_centre - mobile_centre @ rotation
     return rotation, translation
 
