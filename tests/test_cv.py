@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from ase import Atoms
+from ase import Atoms, units
 
 from reactiontools import (
     PLUMED_ASE_UNITS,
@@ -289,6 +289,34 @@ class TestGeometrySizing:
         assert "R_0=1.12" in script
         assert "UPPER_WALLS ARG=dist_da AT=4.06" in script
 
+    def test_a_bond_across_the_boundary_is_measured_to_the_nearest_image(
+        self,
+    ) -> None:
+        whole = Atoms("NHO", PT_GEOMETRY, cell=[12.0, 13.0, 14.0], pbc=True)
+        whole.positions += [0.3, 0.3, 0.3] - whole.positions.min(axis=0)
+        split = whole.copy()
+        split.positions[0] += split.cell[0]
+        split.positions[2] -= split.cell[1]
+
+        idx = [0, 1, 2]
+        for builder in (
+            lambda atoms: plumed_input_1pt(atoms, idx, TEMPERATURE),
+            lambda atoms: plumed_input_2pt_1d(atoms, idx, idx, TEMPERATURE),
+            lambda atoms: plumed_input_steered_pt(atoms, idx, 100),
+        ):
+            assert builder(split) == builder(whole)
+
+    @pytest.mark.parametrize("length", [0.0, 1.0])
+    def test_a_placeholder_cell_is_not_periodic(self, length: float) -> None:
+        # What the CRYST1 record of a non-crystal PDB turns into.
+        free = Atoms("NHO", PT_GEOMETRY)
+        boxed = Atoms("NHO", PT_GEOMETRY, cell=[length] * 3, pbc=True)
+
+        idx = [0, 1, 2]
+        assert plumed_input_1pt(boxed, idx, TEMPERATURE) == plumed_input_1pt(
+            free, idx, TEMPERATURE
+        )
+
     def test_the_angle_wall_is_written_in_radians(self) -> None:
         script, _ = plumed_input_1pt(PT_GEOMETRY, [0, 1, 2], TEMPERATURE)
 
@@ -430,6 +458,91 @@ class TestSteered:
 
         assert "AT0=0.9000" in script
         assert "AT1=-0.4000" in script
+
+
+def _setting(script: str, label: str, key: str) -> float:
+    """The value of one ``KEY=`` on the line an action is defined on."""
+    (line,) = [row for row in script.splitlines() if row.startswith(f"{label}:")]
+    return float(re.search(rf"\b{key}=(\S+)", line).group(1))
+
+
+class TestDefaultsAreTheSameStrengthInBothUnits:
+    """A default left alone must not change size with the unit system.
+
+    The powers of length differ from one action to the next, so each is
+    converted back to kJ/mol and nanometres here by its own.
+    """
+
+    EV = units.mol / units.kJ  # kJ/mol in one eV
+    NM = 10.0  # angstrom in one nm
+
+    @pytest.mark.parametrize(
+        "label, key, to_plumed",
+        [
+            ("dist_wall", "KAPPA", EV * NM**2),
+            ("ang_wall", "KAPPA", EV),
+            ("metad", "HEIGHT", EV),
+        ],
+    )
+    def test_one_transfer(self, label: str, key: str, to_plumed: float) -> None:
+        plumed, _ = plumed_input_1pt(PT_GEOMETRY, [0, 1, 2], TEMPERATURE)
+        ase, _ = plumed_input_1pt(PT_GEOMETRY, [0, 1, 2], TEMPERATURE, units="ase")
+
+        expected = _setting(plumed, label, key)
+        assert _setting(ase, label, key) * to_plumed == pytest.approx(
+            expected, rel=0.01
+        )
+
+    @pytest.mark.parametrize("builder", [plumed_input_2pt_1d, plumed_input_2pt_2d])
+    def test_two_transfers(self, builder: Callable[..., tuple[str, str]]) -> None:
+        script, _ = builder(PT_GEOMETRY, [0, 1, 2], [0, 1, 2], TEMPERATURE, units="ase")
+
+        for n in (1, 2):
+            assert _setting(script, f"u_wall_{n}", "KAPPA") == 0.0518
+            assert _setting(script, f"w_{n}", "KAPPA") == 5.18
+
+    def test_a_steered_pull(self) -> None:
+        plumed, _ = plumed_input_steered_pt(PT_GEOMETRY, [0, 1, 2], 100)
+        ase, _ = plumed_input_steered_pt(PT_GEOMETRY, [0, 1, 2], 100, units="ase")
+
+        # The CV is a difference of coordination numbers, so it has no length.
+        assert _setting(plumed, "smd", "KAPPA0") == 2000.0
+        assert _setting(ase, "smd", "KAPPA1") == 20.7
+        assert _setting(ase, "dist_wall", "KAPPA") == 0.0518
+
+    @pytest.mark.parametrize(
+        "label, key, to_plumed",
+        [
+            ("path", "LAMBDA", NM**2),
+            ("path_limit", "AT", NM**-2),
+            # path.zzz is a squared length, so its spring constant is per
+            # length to the fourth.
+            ("path_limit", "KAPPA", EV * NM**4),
+            ("metad", "HEIGHT", EV),
+        ],
+    )
+    def test_the_path(self, label: str, key: str, to_plumed: float) -> None:
+        plumed, _ = plumed_input_neb_path(TEMPERATURE)
+        ase, _ = plumed_input_neb_path(TEMPERATURE, units="ase")
+
+        expected = _setting(plumed, label, key)
+        assert _setting(ase, label, key) * to_plumed == pytest.approx(
+            expected, rel=0.01
+        )
+
+    def test_values_given_are_written_as_they_are(self) -> None:
+        script, _ = plumed_input_1pt(
+            PT_GEOMETRY, [0, 1, 2], TEMPERATURE, kappa=3.0, units="ase"
+        )
+        assert _setting(script, "dist_wall", "KAPPA") == 3.0
+        assert _setting(script, "ang_wall", "KAPPA") == 3.0
+
+        script, _ = plumed_input_neb_path(
+            TEMPERATURE, wall=4.0, kappa=3.0, lambda_val=2.0, units="ase"
+        )
+        assert _setting(script, "path_limit", "AT") == 4.0
+        assert _setting(script, "path_limit", "KAPPA") == 3.0
+        assert _setting(script, "path", "LAMBDA") == 2.0
 
 
 class TestGoldenScript:

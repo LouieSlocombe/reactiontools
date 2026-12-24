@@ -1,5 +1,7 @@
 """Tests for the bundled OPES post-processing scripts and the runner for them."""
 
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -7,14 +9,33 @@ from typing import Any
 import numpy as np
 import pytest
 
+from reactiontools import plumed_input_2pt_2d
 from reactiontools.opes import script_path
 from reactiontools.tools_fes import as_fes
 from reactiontools.tools_plumed import (
     _opes_fes_command,
     _opes_reweighting_command,
     combine_colvar_files,
+    run_opes_fes,
     run_opes_reweighting,
 )
+
+#: A state file as ``OPES_METAD`` writes one: two kernels, the first twice the
+#: height of the second, on a pair of non-periodic CVs.
+TWO_KERNEL_STATE = """\
+#! FIELDS time cv_diff1 cv_diff2 sigma_cv_diff1 sigma_cv_diff2 height
+#! SET action OPES_METAD_state
+#! SET biasfactor 10
+#! SET epsilon 0.001
+#! SET kernel_cutoff 5.0
+#! SET compression_threshold 1
+#! SET zed 0.5
+#! SET sum_weights 100
+#! SET sum_weights2 100
+#! SET counter 100
+0 -0.6 0.5 0.1 0.1 1.0
+0 0.6 -0.5 0.1 0.1 0.5
+"""
 
 
 class TestScriptPath:
@@ -112,6 +133,56 @@ def test_two_dimensional_reweighting_supports_rectangular_grids(tmp_path: Path) 
     assert grid.shape == (12, 3)
     assert len(np.unique(grid[:, 0])) == 3
     assert len(np.unique(grid[:, 1])) == 4
+
+
+class TestStateReconstructionForReal:
+    """Runs the bundled ``FES_from_State.py``, rather than checking its name."""
+
+    KT = 2.494338785445972  # kJ/mol at 300 K
+
+    def check(self, path: Path) -> None:
+        """The surface has both kernels, where they are and as deep as they are."""
+        fes = as_fes(path)
+        assert fes.energy.shape == (21, 21)
+        x, y = fes.cvs
+        deepest = np.unravel_index(np.argmin(fes.energy), fes.energy.shape)
+        assert (x[deepest], y[deepest]) == pytest.approx((-0.6, 0.5))
+        assert fes.energy.min() == pytest.approx(0.0)
+
+        second = np.isclose(x, 0.6) & np.isclose(y, -0.5)
+        assert second.sum() == 1
+        # Each kernel over zed * sum_weights, plus the epsilon under both
+        norm, epsilon = 0.5 * 100, 0.001
+        gap = self.KT * np.log((1.0 / norm + epsilon) / (0.5 / norm + epsilon))
+        assert fes.energy[second][0] == pytest.approx(gap, abs=1e-4)
+
+    def test_run_opes_fes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path("STATE").write_text(TWO_KERNEL_STATE)
+
+        run_opes_fes(
+            grid_min=[-1.0, -1.0], grid_max=[1.0, 1.0], grid_bin=[20, 20],
+            kt=self.KT, verbose=False,
+        )  # fmt: skip
+
+        self.check(tmp_path / "fes.dat")
+
+    def test_the_command_a_two_dimensional_builder_returns(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path("STATE").write_text(TWO_KERNEL_STATE)
+        geometry = [[0.0, 0.0, 0.0], [1.02, 0.0, 0.0], [2.71, 0.0, 0.0]]
+
+        _, command = plumed_input_2pt_2d(
+            geometry, [0, 1, 2], [0, 1, 2], 300.0,
+            grid_min=-1.0, grid_max=1.0, grid_bin=20, f_opes=True,
+        )  # fmt: skip
+        subprocess.run(shlex.split(command), check=True, capture_output=True)
+
+        self.check(tmp_path / "fes.dat")
 
 
 class TestOpesReweightingCommand:

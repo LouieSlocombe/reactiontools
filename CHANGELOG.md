@@ -46,6 +46,15 @@ keeps its name and its meaning.
   grid, and symbolic ones such as `"-pi"`. The bundled scripts took them for
   missing values and exited, as did the command `plumed_input_2pt_2d` returns
   with `f_opes=True`.
+- **The `plumed_input_*` builders size their defaults for `units="ase"`.** The
+  spring constants of the walls and the steered restraint, and the wall and
+  `LAMBDA` of `plumed_input_neb_path`, were written into an eV and angstrom
+  script with the values they have in kJ/mol and nanometres, so a
+  donor-acceptor wall was 9,600 times too stiff and a pull 96 times. They now
+  mean the same physical strength in both. Scripts in the default
+  `units="plumed"`, and any value passed explicitly, are unchanged.
+- The same builders measure a periodic `ase.Atoms` to the nearest image. A
+  hydrogen bond across a cell boundary sized its walls from the cell instead.
 - `plumed_calculator` puts the original calculator back when PLUMED rejects its
   input, not only once the block has been entered.
 
