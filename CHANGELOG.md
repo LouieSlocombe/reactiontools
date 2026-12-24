@@ -23,6 +23,25 @@ keeps its name and its meaning.
 - `prepare_neb` raises the same `ValueError` as the parallel and threaded
   builders when asked for fewer than three images, rather than an `IndexError`
   from inside ASE.
+- **Plots land where they are told to.** `plot_neb`, `plot_irc`, `plot_plumed`
+  and `plot_plumed_multi` ignored `ax` unless `fig` came with it, and the
+  `plot_fes_*` functions ignored `fig` unless `ax` did; both drew on a new
+  figure instead. Either is now enough on its own.
+- `plot_fes` and `plot_plumed_fes` honour `shift_min_to_zero=False`, and
+  `plot_fes` and `plot_fes_path` no longer label energies of an unknown unit as
+  kJ/mol. The surface was being prepared twice, the second time with defaults.
+- A surface written by `run_opes_reweighting(blocks=...)` is read back as the
+  1-D profile it is. Its `uncertainty` column was taken for the energy of a 2-D
+  surface.
+- `summarise_fes(temperature=...)` raises `ValueError` for a basin holding a
+  single grid point, rather than reporting an infinite `delta_f`, and
+  `FES.slice_at` refuses a transposed (`indexing="ij"`) grid rather than cutting
+  it at the wrong value.
+- `plot_plumed_multi`, `plot_temperature` and `plot_total_energy` raise
+  `ValueError` when given the wrong number of labels. The datasets left over
+  were silently not drawn.
+- `plot_fes_2d` shows the label given for a single panel, and a figure can be
+  saved under a stem containing a dot, such as `fes_0.05eV`.
 
 ## [1.1.0] — 2026-10-07
 

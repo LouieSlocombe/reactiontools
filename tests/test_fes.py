@@ -1023,3 +1023,94 @@ class TestLoadFesSeries:
 
     def test_an_empty_directory_gives_an_empty_list(self, tmp_path: Path) -> None:
         assert load_fes_series(tmp_path, verbose=False) == []
+
+
+# ---------------------------------------------------------------------------
+# Options and arguments that used to be dropped on the way through
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("plotter", [plot_fes, plot_plumed_fes])
+def test_dispatching_plotters_honour_an_unshifted_surface(
+    plotter: Callable[..., Any], fes_1d_file: str
+) -> None:
+    """Regression: the second stage shifted it to zero regardless."""
+    _, ax = plotter(fes_1d_file, shift_min_to_zero=False)
+
+    assert ax.lines[0].get_ydata().min() == pytest.approx(
+        read_plumed_file(fes_1d_file).data[:, 1].min()
+    )
+    assert ax.lines[0].get_ydata().min() > 1.0
+
+
+def test_an_unknown_source_unit_is_not_labelled_as_the_default(
+    fes_1d_file: str, fes_2d_file: str
+) -> None:
+    _, ax = plot_fes(fes_1d_file, source_unit=None)
+    assert ax.get_ylabel() == unit_label(None)
+
+    fig, _ = plot_fes_path(fes_2d_file, [[0.0, 0.0], [1.0, 1.0]], source_unit=None)
+    assert fig.axes[-1].get_ylabel() == unit_label(None)
+
+
+@pytest.mark.parametrize("plotter", [plot_fes_1d, plot_fes_2d])
+def test_a_figure_on_its_own_is_drawn_on(
+    plotter: Callable[..., Any], fes_1d_file: str, fes_2d_file: str
+) -> None:
+    source = fes_1d_file if plotter is plot_fes_1d else fes_2d_file
+    fig = plt.figure()
+
+    returned, _ = plotter(source, fig=fig)
+
+    assert returned is fig
+    assert plt.get_fignums() == [fig.number]
+
+
+def test_several_panels_fill_a_supplied_figure(fes_2d_file: str) -> None:
+    fig = plt.figure()
+
+    returned, axes = plot_fes_2d([fes_2d_file] * 3, fig=fig)
+
+    assert returned is fig
+    assert [axis.figure for axis in axes] == [fig] * 3
+
+
+def test_a_single_panel_keeps_its_label(fes_2d_file: str) -> None:
+    _, axes = plot_fes_2d(fes_2d_file, labels=["300 K"])
+
+    assert axes[0].get_title() == "300 K"
+
+
+def test_a_one_point_basin_cannot_be_integrated(well: np.ndarray) -> None:
+    """Regression: the zero-width integral came back as an infinite delta_f."""
+    x = np.asarray(as_fes(well).cvs[0])
+    spacing = x[1] - x[0]
+    lone = (x[5] - spacing / 4, x[5] + spacing / 4)
+
+    with pytest.raises(ValueError, match="at least two sampled grid points"):
+        summarise_fes(well, lone, (x[-10], x[-1]), temperature=300)
+
+
+def test_slicing_a_transposed_grid_is_refused() -> None:
+    """Regression: it silently returned a cut at the wrong value."""
+    x, y = np.linspace(0, 1, 5), np.linspace(0, 2, 7)
+    grids = np.meshgrid(x, y, indexing="ij")
+    fes = FES(cvs=grids, energy=grids[0] + grids[1], cv_labels=["x", "y"])
+
+    with pytest.raises(ValueError, match="transpose"):
+        fes.slice_at(0.5, axis=0)
+
+    fes = FES(cvs=[g.T for g in grids], energy=fes.energy.T, cv_labels=["x", "y"])
+    _, energy, held = fes.slice_at(0.5, axis=0)
+    assert held == pytest.approx(0.5)
+    assert energy == pytest.approx(0.5 + y)
+
+
+def test_a_dot_in_the_file_stem_is_not_an_extension(
+    fes_1d_file: str, tmp_path: Path
+) -> None:
+    plot_fes_1d(fes_1d_file, filename=tmp_path / "fes_0.05eV")
+    plot_fes_1d(fes_1d_file, filename=tmp_path / "only.svg")
+
+    written = {path.name for path in tmp_path.iterdir()} - {"fes.dat"}
+    assert written == {"fes_0.05eV.png", "fes_0.05eV.pdf", "only.svg"}

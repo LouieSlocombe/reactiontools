@@ -32,7 +32,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from scipy.interpolate import make_interp_spline
 
-from .tools_fes import plot_fes_1d
+from .tools_fes import _resolve_labels, plot_fes_1d
 
 # _get_energy lives with the reaction tools so summarise_neb can share it;
 # re-exported here because callers and tests import it from this module.
@@ -40,7 +40,7 @@ from .tools_reaction import _get_energy, get_neb_path
 
 # Re-exported: the styling helpers used to live here, and callers import them
 # from this module.
-from .tools_style import ax_plot, n_plot  # noqa: F401
+from .tools_style import _resolve_axes, ax_plot, n_plot  # noqa: F401
 
 C_CYCLE = ("#D4447E", "#2F3E56", "#5FABA2", "#E9A66C", "#7B6CA8", "#9AA5B1")
 
@@ -265,8 +265,7 @@ def _plot_profile(
     tuple
         ``(fig, ax)`` containing the matplotlib figure and axes.
     """
-    if fig is None or ax is None:
-        fig, ax = plt.subplots(figsize=fig_size, constrained_layout=True)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
     energies = np.array([_get_energy(image, calc) for image in images])
     energies -= min(energies)
     energies *= 1000.0  # eV -> meV
@@ -466,9 +465,11 @@ def _plot_trajectory_series(
     """
     if isinstance(trajectories, (str, Path)):
         trajectories = [trajectories]
+    trajectories = list(trajectories)
 
     if labels is None:
         labels = [Path(t).name for t in trajectories]
+    labels = _resolve_labels(labels, len(trajectories))
 
     if ax is None:
         fig, ax = plt.subplots(figsize=(8, 5))
@@ -656,8 +657,7 @@ def plot_plumed(
     tuple
         ``(fig, ax)`` containing the matplotlib figure and axes.
     """
-    if fig is None or ax is None:
-        fig, ax = plt.subplots(figsize=fig_size, constrained_layout=True)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
 
     # shift_min_to_zero=False: sum_hills is normally run with --mintozero, so
     # shifting again here would hide a surface that was not.
@@ -732,11 +732,9 @@ def plot_plumed_multi(
         ``(fig, ax)`` containing the matplotlib figure and axes.
     """
     files = _expand_fes_files(files)
-    if labels is None:
-        labels = _fes_labels(files)
+    labels = _resolve_labels(_fes_labels(files) if labels is None else labels, len(files))
 
-    if fig is None or ax is None:
-        fig, ax = plt.subplots(figsize=fig_size)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
 
     # One call per file rather than one call with every file, so each curve
     # keeps its own colour from C_CYCLE.
