@@ -262,6 +262,47 @@ def convert_xyz_to_pdb(
     return n_clusters
 
 
+def _read_xyz_frames(filename: str | Path) -> tuple[list[str], list[np.ndarray]]:
+    """Read every frame of an XYZ file, which may hold none.
+
+    Parameters
+    ----------
+    filename : str or path-like
+        Path to the XYZ file. Blank lines between frames are ignored.
+
+    Returns
+    -------
+    symbols : list of str
+        First column of the last frame, empty if there are no frames.
+    frames : list of numpy.ndarray
+        Coordinates of each frame, of shape ``(n_atoms, 3)``.
+
+    Raises
+    ------
+    ValueError
+        If the file does not parse as XYZ.
+    """
+    symbols: list[str] = []
+    frames: list[np.ndarray] = []
+    with open(filename, encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                n_atoms = int(line)
+                next(handle)  # the comment
+                rows = [next(handle).split() for _ in range(n_atoms)]
+                symbols = [row[0] for row in rows]
+                frame = np.zeros((n_atoms, 3))
+                for atom, row in enumerate(rows):
+                    x, y, z = row[1:4]
+                    frame[atom] = x, y, z
+            except (ValueError, IndexError, StopIteration) as exc:
+                raise ValueError("Incorrect XYZ file format") from exc
+            frames.append(frame)
+    return symbols, frames
+
+
 def convert_pdb_to_xyz(
     input_file: str | Path,
     output_file: str | Path,
@@ -366,6 +407,12 @@ def convert_xyz_to_plumed_ref(
         are carried into the output. Default is ``'HETATM'``, which is what
         OpenMM writes for ligand-like residues. ASE writes ``'ATOM'``.
 
+    Raises
+    ------
+    ValueError
+        If the XYZ file does not parse, or a frame does not have one atom for
+        each of the template's *atom_line* records. Nothing is written.
+
     See Also
     --------
     reactiontools.tools_path.path_from_steered_md : Builds the path from steered MD.
@@ -375,17 +422,21 @@ def convert_xyz_to_plumed_ref(
     with open(template_pdb, "r") as f:
         template_lines = [line for line in f if line.startswith((*atom_records, "TER"))]
 
-    with open(xyz_file, "r") as f:
-        lines = f.readlines()
-
-    if not lines:
+    _, frames = _read_xyz_frames(xyz_file)
+    if not frames:
         return
 
-    num_atoms = int(lines[0].strip())
-    frames = []
-    for i in range(0, len(lines), num_atoms + 2):
-        frame_coords = lines[i + 2 : i + num_atoms + 2]
-        frames.append([line.split()[1:] for line in frame_coords])
+    n_records = sum(not line.startswith("TER") for line in template_lines)
+    for i, frame in enumerate(frames):
+        if len(frame) != n_records:
+            # The atoms are paired off in order, so a mismatch would write a
+            # reference with some of them missing, or belonging to others.
+            raise ValueError(
+                f"Frame {i + 1} of {xyz_file} has {len(frame)} atoms but "
+                f"{template_pdb} has {n_records} {' or '.join(atom_records)} "
+                f"records. Set atom_line to the record type the template uses, "
+                f"or give one holding the atoms of the path."
+            )
 
     with open(output_file, "w") as f:
         f.write("REMARK TYPE=MULTI-ST-PDB\n")
@@ -403,12 +454,8 @@ def convert_xyz_to_plumed_ref(
                 if t_line.startswith("TER"):
                     f.write(t_line)
                 else:
-                    coords = frame[coord_idx]
-                    new_line = (
-                        t_line[:30]
-                        + f"{float(coords[0]):8.3f}{float(coords[1]):8.3f}{float(coords[2]):8.3f}"
-                        + t_line[54:]
-                    )
+                    x, y, z = frame[coord_idx]
+                    new_line = t_line[:30] + f"{x:8.3f}{y:8.3f}{z:8.3f}" + t_line[54:]
                     f.write(new_line)
                     coord_idx += 1
 

@@ -620,6 +620,13 @@ class TestXyzFiles:
         with pytest.raises(ValueError, match="Incorrect XYZ file format"):
             read_xyz(path)
 
+    def test_a_missing_coordinate_is_refused(self, tmp_path: Path) -> None:
+        path = tmp_path / "short.xyz"
+        path.write_text("1\ncomment\nO 1.0\n")
+
+        with pytest.raises(ValueError, match="Incorrect XYZ file format"):
+            read_xyz(path)
+
     def test_a_truncated_frame_is_refused(self, tmp_path: Path) -> None:
         path = tmp_path / "short.xyz"
         path.write_text("3\ncomment\nO 0.0 0.0 0.0\n")

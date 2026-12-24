@@ -61,7 +61,7 @@ from scipy.optimize import least_squares
 from scipy.sparse import bmat, coo_matrix, csr_matrix, identity, triu, vstack
 from scipy.spatial import KDTree
 
-from .tools_io import write_xyz_frame
+from .tools_io import _read_xyz_frames, write_xyz_frame
 
 __all__ = [
     "SWEEP_ABOVE_N_ATOMS",
@@ -1447,23 +1447,7 @@ def read_xyz(filename: str | os.PathLike) -> tuple[list[str], list[np.ndarray]]:
     ValueError
         If the file is empty or does not parse as XYZ.
     """
-    coords: list[np.ndarray] = []
-    with open(filename, encoding="utf-8") as fh:
-        for line in fh:
-            if not line.strip():  # Blank line between or after frames
-                continue
-            try:
-                n_atoms = int(line)  # Read the number of atoms
-                next(fh)  # Skip over the comment line
-                atom_names: list[str] = []
-                geom = np.zeros((n_atoms, 3), float)
-                for i in range(n_atoms):
-                    line = next(fh).split()
-                    atom_names.append(line[0])
-                    geom[i] = line[1:4]  # NumPy auto-converts str to float
-            except (TypeError, ValueError, OSError, IndexError, StopIteration) as err:
-                raise ValueError("Incorrect XYZ file format") from err
-            coords.append(geom)
+    atom_names, coords = _read_xyz_frames(filename)
     if not coords:
         raise ValueError("File is empty")
     return atom_names, coords

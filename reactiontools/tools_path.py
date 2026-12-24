@@ -50,7 +50,7 @@ _MDTRAJ_HINT = (
     "installed. Reinstall reactiontools with its dependencies."
 )
 
-#: How many of mdtraj's nanometres go into one unit of each supported length.
+#: How many of each supported length unit go into one of mdtraj's nanometres.
 #: mdtraj always hands back nanometres, whatever the file said, so this is the
 #: only place the choice has to be honoured.
 _LENGTH_PER_NM = {"nm": 1.0, "a": 10.0}
@@ -85,7 +85,7 @@ def _import_mdtraj(name: str) -> ModuleType:
 
 
 def _length_scale(length_unit: str) -> float:
-    """Nanometres per unit of *length_unit*, validated.
+    """Units of *length_unit* per nanometre, validated.
 
     Parameters
     ----------
@@ -139,8 +139,8 @@ def estimate_path_lambda(pdb_path: str, length_unit: str = "nm") -> float:
     Returns
     -------
     float
-        Recommended ``LAMBDA``, to pass to the ``plumed_input_neb_path*``
-        builders in :mod:`reactiontools.tools_cv`.
+        Recommended ``LAMBDA``, to pass as the *lambda_val* of
+        :func:`~reactiontools.tools_cv.plumed_input_neb_path`.
 
     Raises
     ------
@@ -189,7 +189,7 @@ def estimate_path_lambda(pdb_path: str, length_unit: str = "nm") -> float:
         print("WARNING: Your path frames are unevenly spaced.", flush=True)
         print("Consider interpolating your path for better stability.", flush=True)
 
-    if ideal_lambda > 500.0:
+    if ideal_lambda > 500.0 / per_nm**2:
         print("WARNING: The recommended LAMBDA is very high", flush=True)
 
     return ideal_lambda
@@ -477,15 +477,6 @@ def path_from_steered_md(
         raise ValueError(
             f"Path has {traj.n_atoms} atoms but {template_pdb} has {n_template}. "
             "Pass the atom indices the template was written from."
-        )
-    with open(template_pdb, "r") as handle:
-        n_records = sum(1 for line in handle if line.startswith(atom_line))
-    if n_records != n_template:
-        # Only lines of this record type make it into the output, so a
-        # mismatch here would quietly write a path with atoms missing.
-        raise ValueError(
-            f"{template_pdb} holds {n_template} atoms but {n_records} {atom_line} "
-            "records. Set atom_line to the record type it uses."
         )
     if traj.n_frames < n_images:
         raise ValueError(

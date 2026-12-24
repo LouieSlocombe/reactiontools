@@ -732,7 +732,9 @@ def plot_plumed_multi(
         ``(fig, ax)`` containing the matplotlib figure and axes.
     """
     files = _expand_fes_files(files)
-    labels = _resolve_labels(_fes_labels(files) if labels is None else labels, len(files))
+    labels = _resolve_labels(
+        _fes_labels(files) if labels is None else labels, len(files)
+    )
 
     fig, ax = _resolve_axes(fig, ax, fig_size)
 

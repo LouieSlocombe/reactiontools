@@ -70,6 +70,13 @@ keeps its name and its meaning.
 - `orca_gold_standard` reports the imaginary modes of the final structure only,
   not also those of a Hessian printed earlier in the same output, and
   `orca_calc_preset` puts `blocks_extra` on a line of its own.
+- **`convert_xyz_to_plumed_ref` refuses a path that does not fit its
+  template.** With the wrong `atom_line`, or frames with too many atoms, it
+  wrote a reference with atoms missing (for a template written by ASE and the
+  default `atom_line`, all of them) and reported nothing. It now raises
+  `ValueError` before writing, and reads files with blank lines between frames.
+- `estimate_path_lambda(length_unit="A")` warns about the same paths as `"nm"`,
+  and `read_xyz` refuses an atom with fewer than three coordinates.
 - `plumed_calculator` puts the original calculator back when PLUMED rejects its
   input, not only once the block has been entered.
 
