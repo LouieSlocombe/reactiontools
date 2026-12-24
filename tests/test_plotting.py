@@ -28,11 +28,9 @@ from reactiontools.tools_plotting import _expand_fes_files, _fes_labels, _get_en
 
 
 @pytest.fixture
-def band(calc: EMT, water: Atoms) -> list[Atoms]:
+def band(calc: EMT, endpoints: tuple[Atoms, Atoms]) -> list[Atoms]:
     """A short, energy-evaluated NEB band."""
-    product = water.copy()
-    product.positions[1] += [0.4, 0.0, 0.0]
-    neb = prepare_neb(water, product, calc, n_images=5, geo_int=False)
+    neb = prepare_neb(*endpoints, calc, n_images=5, geo_int=False)
     return list(neb.images)
 
 

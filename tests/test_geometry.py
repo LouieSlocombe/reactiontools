@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 from ase import Atoms
-from ase.build import add_adsorbate, fcc100, molecule
+from ase.build import molecule
 from ase.calculators.emt import EMT
 from ase.constraints import FixAtoms, FixCartesian
 from ase.optimize import FIRE
@@ -1276,7 +1276,7 @@ class _FailsOnce(EMT):
 
 
 @pytest.fixture
-def hop_ts() -> Atoms:
+def hop_ts(adatom_slab: Atoms) -> Atoms:
     """A gold adatom at the bridge site on Al(100), between two hollow sites.
 
     The saddle of the hop the quickstart runs as a band, built directly instead:
@@ -1288,13 +1288,8 @@ def hop_ts() -> Atoms:
 
     Periodic and constrained, so ``align`` is inferred off.
     """
-    slab = fcc100("Al", size=(2, 2, 3))
-    add_adsorbate(slab, "Au", 1.7, "hollow")
-    slab.center(axis=2, vacuum=4.0)
-    mask = [atom.tag > 1 for atom in slab]
-    slab.set_constraint(FixAtoms(mask=mask))
-
-    hollow = optimise_geom(slab, EMT(), fmax=0.01, logfile=None)
+    mask = [atom.tag > 1 for atom in adatom_slab]
+    hollow = optimise_geom(adatom_slab, EMT(), fmax=0.01, logfile=None)
     bridge = hollow.copy()
     bridge.positions[-1, 0] += bridge.cell[0, 0] / 4
     bridge.set_constraint(

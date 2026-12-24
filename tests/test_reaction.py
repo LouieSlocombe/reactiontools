@@ -14,11 +14,10 @@ from typing import Any, Self
 import numpy as np
 import pytest
 from ase import Atoms
-from ase.build import add_adsorbate, fcc100, molecule
+from ase.build import molecule
 from ase.calculators.emt import EMT
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.calculators.socketio import PySocketIOClient, SocketIOCalculator
-from ase.constraints import FixAtoms
 from ase.io import read
 from ase.mep import NEB
 from ase.optimize import FIRE, LBFGS
@@ -612,14 +611,6 @@ class TestOptimiseReactantProduct:
         assert product.info["converged"] is False
 
 
-@pytest.fixture
-def endpoints(water: Atoms) -> tuple[Atoms, Atoms]:
-    """A reactant and a displaced product, for band construction."""
-    product = water.copy()
-    product.positions[1] += [0.4, 0.0, 0.0]
-    return water, product
-
-
 class TestPrepareNeb:
     def test_builds_a_band_of_the_requested_length(
         self, calc: EMT, endpoints: tuple[Atoms, Atoms]
@@ -1198,19 +1189,14 @@ def evaluated_endpoints(endpoints: tuple[Atoms, Atoms]) -> tuple[Atoms, Atoms]:
 
 
 @pytest.fixture
-def slab_endpoints() -> tuple[Atoms, Atoms]:
+def slab_endpoints(adatom_slab: Atoms) -> tuple[Atoms, Atoms]:
     """A gold adatom hopping between hollow sites on Al(100).
 
     Periodic, so EMT can report a stress, and small enough that a full
     climbing-image band converges in a couple of seconds.
     """
-    slab = fcc100("Al", size=(2, 2, 3))
-    add_adsorbate(slab, "Au", 1.7, "hollow")
-    slab.center(axis=2, vacuum=4.0)
-    slab.set_constraint(FixAtoms(mask=[atom.tag > 1 for atom in slab]))
-
-    reactant = slab.copy()
-    product = slab.copy()
+    reactant = adatom_slab.copy()
+    product = adatom_slab.copy()
     product.positions[-1, 0] += product.cell[0, 0] / 2
     for atoms in (reactant, product):
         atoms.calc = EMT()

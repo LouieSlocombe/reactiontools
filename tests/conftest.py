@@ -18,8 +18,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from ase import Atoms  # noqa: E402
-from ase.build import molecule  # noqa: E402
+from ase.build import add_adsorbate, fcc100, molecule  # noqa: E402
 from ase.calculators.emt import EMT  # noqa: E402
+from ase.constraints import FixAtoms  # noqa: E402
 from ase.io import write  # noqa: E402
 
 
@@ -50,6 +51,24 @@ def calc() -> EMT:
 def water() -> Atoms:
     """A single water molecule."""
     return molecule("H2O")
+
+
+@pytest.fixture
+def endpoints(water: Atoms) -> tuple[Atoms, Atoms]:
+    """A reactant and a displaced product, for band construction."""
+    product = water.copy()
+    product.positions[1] += [0.4, 0.0, 0.0]
+    return water, product
+
+
+@pytest.fixture
+def adatom_slab() -> Atoms:
+    """A gold adatom in a hollow site on Al(100), the two bottom layers pinned."""
+    slab = fcc100("Al", size=(2, 2, 3))
+    add_adsorbate(slab, "Au", 1.7, "hollow")
+    slab.center(axis=2, vacuum=4.0)
+    slab.set_constraint(FixAtoms(mask=[atom.tag > 1 for atom in slab]))
+    return slab
 
 
 def _make_chain(n_images: int, dz: float = 0.5) -> list[Atoms]:
