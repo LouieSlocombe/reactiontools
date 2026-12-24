@@ -27,6 +27,9 @@ share/python-wheels/
 MANIFEST
 
 build_tools/sources/
+# Written by build_tools/sub_sol_install.sh
+build_tools/run.out
+build_tools/bash.out
 
 # PyInstaller
 #  Usually these files are written by a python script from a template

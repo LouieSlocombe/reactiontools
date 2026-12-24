@@ -1,8 +1,8 @@
 # Environment setup scripts
 
-These scripts create a development environment, build PLUMED 2.10.1 with the
-`opes` module and matching Python bindings, and install `reactiontools` in
-editable mode. For a package-only install, see the
+These scripts create a development environment, build PLUMED with the `opes`
+module and matching Python bindings, and install `reactiontools` in editable
+mode. For a package-only install, see the
 [installation guide](../docs/installation.md).
 
 The package requires Python 3.12 or newer. The Conda environment uses Python

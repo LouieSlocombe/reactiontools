@@ -8,6 +8,11 @@ keeps its name and its meaning.
 
 ## [Unreleased]
 
+### Removed
+
+- The `docs` extra, which nothing used. The documentation builds from
+  `docs/requirements.txt`.
+
 ### Fixed
 
 - **Parallel and threaded bands work on ASE 3.30.** That release asks a band's
@@ -85,6 +90,8 @@ keeps its name and its meaning.
   are left when one fails.
 - `plumed_calculator` puts the original calculator back when PLUMED rejects its
   input, not only once the block has been entered.
+- The source distribution carries what its tests import, so they can be run from
+  it.
 
 ## [1.1.0] — 2026-10-07
 
