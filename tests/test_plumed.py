@@ -394,6 +394,26 @@ def metad_lines() -> list[str]:
     )
 
 
+def test_rejected_plumed_input_puts_the_calculator_back(
+    dimer: Atoms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PLUMED parses its input after ASE has attached the biased calculator."""
+
+    class RejectingPlumed:
+        def __init__(self, atoms: Atoms, **kwargs: Any) -> None:
+            atoms.calc = self
+            raise RuntimeError("unknown action")
+
+    monkeypatch.setattr("reactiontools.tools_plumed.Plumed", RejectingPlumed)
+    original = dimer.calc = EMT()
+
+    with pytest.raises(RuntimeError, match="unknown action"):
+        with plumed_calculator(dimer, original, ["NONSENSE"], timestep=1.0):
+            pass
+
+    assert dimer.calc is original
+
+
 @pytest.mark.integration
 @plumed_required
 class TestPlumedCalculator:

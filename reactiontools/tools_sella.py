@@ -14,10 +14,10 @@ never forming the full matrix. Maximising along one mode while minimising along
 the rest is what walks a guess uphill to a saddle rather than downhill to a
 minimum; ``order=0`` minimises along all of them instead.
 
-The optimisation runs in redundant internal coordinates by default -- bonds,
-angles, dihedrals, and the cell coordinates of a periodic system -- because a
-step that is sensible in bond lengths and angles is usually a poor one in
-Cartesians, and vice versa. Their derivatives are evaluated with NumPy using
+The optimisation runs in Cartesian coordinates by default. ``internal=True``
+switches it to redundant internal ones -- bonds, angles, dihedrals, and the cell
+coordinates of a periodic system -- because a step that is sensible in bond
+lengths and angles is usually a poor one in Cartesians, and vice versa. Their derivatives are evaluated with NumPy using
 the chain rule, including direct Hessian-vector products; no external
 automatic-differentiation runtime is needed.
 

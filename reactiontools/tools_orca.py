@@ -50,6 +50,7 @@ from math import exp, sqrt
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+import numpy as np
 import pandas as pd
 from ase import Atoms
 from ase.calculators.orca import ORCA, OrcaProfile, OrcaTemplate
@@ -255,10 +256,10 @@ def orca_calc_preset(
     else:
         inpt_xtb = ""
 
-    if blocks_extra is None:
-        blocks_extra = ""
-
-    inpt_blocks = inpt_procs + inpt_solv + blocks_extra
+    inpt_blocks = inpt_procs + inpt_solv
+    if blocks_extra:
+        # On its own line, or it runs into the "end" of whatever precedes it.
+        inpt_blocks += "\n" + blocks_extra
 
     if calc_type == "DFT":
         inpt_simple = f"{xc} {inpt_disp} {basis_set}"
@@ -528,7 +529,8 @@ def orca_calculate_goat(
     Parameters
     ----------
     atoms : ase.Atoms
-        Starting geometry for the conformer search.
+        Starting geometry for the conformer search. Its ``calc`` is set to the
+        ORCA calculator as a side effect.
     charge : int, optional
         Total charge.
     multiplicity : int, optional
@@ -1014,7 +1016,6 @@ def _solvation(solvent: str, model: str) -> tuple[list[str], list[str]]:
 
 
 def _geom_block(
-    task: str,
     calc_hess: bool,
     hybrid_hess_atoms: Optional[Sequence[int]],
     recalc_hess: Optional[int],
@@ -1027,8 +1028,6 @@ def _geom_block(
 
     Parameters
     ----------
-    task : str
-        Task name; present for symmetry with the caller and unused directly.
     calc_hess : bool
         Compute an exact Hessian before the first step. Ignored when
         *inhess_file* is given, since a stored Hessian is cheaper.
@@ -1063,6 +1062,10 @@ def _geom_block(
 
     if recalc_hess:
         parts.append(f"Recalc_Hess {recalc_hess}")
+    if recalc_hess or (calc_hess and not inhess_file):
+        # Without this ORCA goes for the analytic Hessian, which it refuses
+        # for the VV10 part of wB97M-V.
+        parts.append("NumHess true")
     if ts_mode is not None:
         parts.append(f"TS_Mode {{M {ts_mode}}} end")
     if maxiter:
@@ -1169,6 +1172,7 @@ def orca_calculator(
         Atom indices (0-based) to treat exactly in an otherwise model
         Hessian. For proton transfer, the donor/H/acceptor triad plus any
         directly bonded heavy atoms. Cuts the numerical Hessian cost sharply.
+        Only has an effect where *calc_hess* does.
     recalc_hess : int or None, optional
         Recompute the Hessian every this many geometry steps.
     inhess_file : str or None, optional
@@ -1187,7 +1191,8 @@ def orca_calculator(
     neb_images : int, optional
         Number of images in the band.
     irc_hess_file : str or None, optional
-        Hessian to start the IRC from; without it ORCA computes one.
+        Hessian to start the IRC from; without it ORCA computes one
+        numerically.
     irc_maxiter : int, optional
         Cap on IRC steps per direction.
     temperature : float, optional
@@ -1258,7 +1263,6 @@ def orca_calculator(
         # Only a saddle search justifies the cost of an exact starting Hessian.
         needs_hess = task in {"optts", "optts+freq"}
         geom = _geom_block(
-            task=task,
             calc_hess=calc_hess and needs_hess,
             hybrid_hess_atoms=hybrid_hess_atoms,
             recalc_hess=recalc_hess,
@@ -1282,6 +1286,8 @@ def orca_calculator(
         irc = [f"MaxIter {irc_maxiter}", "Direction both"]
         if irc_hess_file:
             irc += ["InitHess read", f'Hess_Filename "{irc_hess_file}"']
+        else:
+            irc.append("InitHess calc_numfreq")
         blocks.append("%irc " + " ".join(irc) + " end")
 
     # Numerical only: VV10 has no analytic second derivatives.
@@ -1394,7 +1400,9 @@ _CARDINAL_LETTER = {2: "D", 3: "T", 4: "Q", 5: "5"}
 _DEF2_BASIS = {2: "def2-SVP", 3: "def2-TZVPP", 4: "def2-QZVPP"}
 
 # (alpha, beta) for E_SCF(X) = E_CBS + A*exp(-alpha*sqrt(X)) and
-# E_corr(X) = E_CBS + B*X**(-beta).  Values as tabulated in the ORCA manual.
+# E_corr(X) = E_CBS + B*X**(-beta).  The (2, 3) and (3, 4) values for cc and
+# def2 are the ones the ORCA 6.1 manual tabulates; it has no row for aug-cc and
+# no column for (4, 5).
 _CBS_PARAMS: dict[str, dict[tuple[int, int], tuple[float, float]]] = {
     "cc": {(2, 3): (4.42, 2.46), (3, 4): (5.46, 3.05), (4, 5): (9.19, 3.00)},
     "aug-cc": {(2, 3): (4.30, 2.51), (3, 4): (5.79, 3.05), (4, 5): (9.19, 3.00)},
@@ -1589,6 +1597,68 @@ def _cbs_params(family: str, cardinals: tuple[int, int]) -> tuple[float, float]:
             f"available: {sorted(table)}"
         )
     return table[cardinals]
+
+
+def _check_same_job(
+    inp: Path, simpleinput: str, charge: int, multiplicity: int, atoms: Atoms
+) -> None:
+    """Refuse to reuse a finished stage that was run on something else.
+
+    The energies in a finished output look like any others, so a directory left
+    over from another molecule or another basis would be read back as this
+    one's answer. Only what decides the energy is compared: the ranks and the
+    memory it ran with may differ.
+
+    Parameters
+    ----------
+    inp : pathlib.Path
+        The ``orca.inp`` the finished stage ran. If there is none there is
+        nothing to compare, and the output is taken on trust.
+    simpleinput : str
+        The ``!`` line this stage would be given.
+    charge, multiplicity : int
+        The charge and spin multiplicity it would be given.
+    atoms : ase.Atoms
+        The structure it would be run on.
+
+    Raises
+    ------
+    ValueError
+        If the two differ, saying in what.
+    """
+    if not inp.is_file():
+        return
+    text = inp.read_text(errors="replace")
+
+    keywords = re.search(r"^!(.*)$", text, re.M)
+    ran = " ".join(keywords.group(1).split()) if keywords else ""
+    wanted = " ".join(simpleinput.split())
+    coords = re.search(r"^\*\s*xyz\s+(-?\d+)\s+(\d+)\s*$(.*?)^\*", text, re.M | re.S)
+
+    if ran != wanted:
+        difference = f"was run as '! {ran}', not '! {wanted}'"
+    elif coords is None:
+        difference = "holds no coordinates to compare"
+    elif (int(coords[1]), int(coords[2])) != (charge, multiplicity):
+        difference = (
+            f"has charge {coords[1]} and multiplicity {coords[2]}, "
+            f"not {charge} and {multiplicity}"
+        )
+    else:
+        rows = [line.split() for line in coords[3].splitlines() if line.strip()]
+        symbols = [row[0] for row in rows]
+        positions = np.array([row[-3:] for row in rows], dtype=float)
+        if symbols == atoms.get_chemical_symbols() and np.allclose(
+            positions, atoms.positions, rtol=0.0, atol=1e-5
+        ):
+            return
+        difference = "was run on a different geometry"
+
+    raise ValueError(
+        f"cannot reuse the finished stage in {inp.parent}: it {difference}. "
+        f"Give this job a directory of its own, delete that stage to have it "
+        f"run again, or pass reuse=False to run all of them again."
+    )
 
 
 def _geometry_keywords(
@@ -1844,8 +1914,10 @@ def orca_gold_standard(
     extrapolate_cc : bool, optional
         Extrapolate CCSD(T) directly instead of correcting an MP2 limit.
     aux_basis : str or None, optional
-        Auxiliary basis for the RI stages; ORCA picks one automatically if
-        this is None.
+        Auxiliary basis for the correlated stages. None, the default, pairs
+        each orbital basis with its own ``/C`` fitting set, e.g.
+        ``cc-pVTZ/C``. ORCA does not choose one by itself, and the RI and
+        DLPNO methods do not run without it.
     scf_convergence : str, optional
         SCF convergence keyword applied to every stage.
     frozen_core : bool, optional
@@ -1853,7 +1925,10 @@ def orca_gold_standard(
     solvent : str or None, optional
         ORCA solvent name for a CPCM correction. None gives gas phase.
     reuse : bool, optional
-        Skip stages whose output already says ``ORCA TERMINATED NORMALLY``.
+        Skip stages whose output already says ``ORCA TERMINATED NORMALLY``, so
+        that an interrupted job picks up where it stopped. The stage has to
+        have been run on this molecule with these settings; see *Raises*.
+        False runs every stage again, over whatever is there.
     verbose : bool, optional
         Print each stage as it runs, then the final summary.
 
@@ -1865,9 +1940,9 @@ def orca_gold_standard(
     Raises
     ------
     ValueError
-        If *basis_family* and *cardinals* are not tabulated, or ``n_procs >
-        1`` and the resolved ORCA command is not an absolute path -- which
-        ORCA's own MPI launcher requires.
+        If *basis_family* and *cardinals* are not tabulated, or *reuse* is True
+        and *directory* holds a finished stage whose ``orca.inp`` is for a
+        different geometry, charge, multiplicity or level of theory.
     FileNotFoundError
         If the ORCA binary cannot be located; see :func:`_resolve_orca`.
     RuntimeError
@@ -1879,8 +1954,6 @@ def orca_gold_standard(
 
     root = Path(directory)
     profile = OrcaProfile(command=_resolve_orca(orca_path))
-    if n_procs > 1 and not Path(profile.command).is_absolute():
-        raise ValueError("parallel ORCA needs an absolute path to the binary")
 
     common = scf_convergence
     if solvent:
@@ -1912,6 +1985,9 @@ def orca_gold_standard(
         out = workdir / "orca.out"
         result.directories[name] = workdir
         if reuse and _terminated_normally(out):
+            _check_same_job(
+                workdir / "orca.inp", simpleinput, charge, multiplicity, result.atoms
+            )
             if verbose:
                 print(f"  [{name}] reusing {out}")
             vals = _parse_orca(out.read_text(errors="replace"))
@@ -1951,7 +2027,10 @@ def orca_gold_standard(
         )
         result.levels["geometry"] = f"geometry / thermochemistry: {level}"
 
-        extra = "\n%geom Calc_Hess true end" if (optimise and transition_state) else ""
+        extra = ""
+        if optimise and transition_state:
+            numerical = " NumHess true" if _is_native_xtb(level) else ""
+            extra = f"\n%geom Calc_Hess true{numerical} end"
         vals = run("opt", level, extra)
 
         if optimise:
@@ -1962,6 +2041,9 @@ def orca_gold_standard(
                 print("  [opt] warning: no orca.xyz, keeping input geometry")
 
         text = (result.directories["opt"] / "orca.out").read_text(errors="replace")
+        # The last table only, as for the energies: a Hessian computed to start
+        # a saddle search describes the guess, not the structure found.
+        text = text.rpartition("VIBRATIONAL FREQUENCIES")[2]
         result.imaginary_frequencies = [float(f) for f in _IMAG_RE.findall(text)]
         result.zpe = vals.get("zpe")
         result.gibbs_correction = vals.get("gibbs_corr")
@@ -1995,9 +2077,7 @@ def orca_gold_standard(
             The keyword line.
         """
         basis = _basis_name(basis_family, n)
-        parts = [method, basis]
-        if aux_basis:
-            parts.append(aux_basis)
+        parts = [method, basis, aux_basis or f"{basis}/C"]
         if extra:
             parts.append(extra)
         parts.append(correlated)

@@ -1,6 +1,8 @@
 """Tests for reactiontools.tools_plotting."""
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -26,11 +28,9 @@ from reactiontools.tools_plotting import _expand_fes_files, _fes_labels, _get_en
 
 
 @pytest.fixture
-def band(calc: EMT, water: Atoms) -> list[Atoms]:
+def band(calc: EMT, endpoints: tuple[Atoms, Atoms]) -> list[Atoms]:
     """A short, energy-evaluated NEB band."""
-    product = water.copy()
-    product.positions[1] += [0.4, 0.0, 0.0]
-    neb = prepare_neb(water, product, calc, n_images=5, geo_int=False)
+    neb = prepare_neb(*endpoints, calc, n_images=5, geo_int=False)
     return list(neb.images)
 
 
@@ -524,3 +524,48 @@ class TestPlotIrc:
         _fig, ax = plot_irc(band, save=False, show=False)
 
         assert "meV" in ax.get_ylabel()
+
+
+class TestSuppliedAxes:
+    """An axes given without its figure must be drawn on, not replaced."""
+
+    @pytest.mark.parametrize("plotter", [plot_neb, plot_irc])
+    def test_profiles_draw_on_the_axes_given(
+        self, plotter: Callable[..., Any], chain: list[Atoms]
+    ) -> None:
+        fig, ax = plt.subplots()
+
+        returned = plotter(chain, EMT(), ax=ax, save=False, show=False)
+
+        assert returned == (fig, ax)
+        assert ax.lines
+        assert plt.get_fignums() == [fig.number]
+
+    @pytest.mark.parametrize("plotter", [plot_plumed, plot_plumed_multi])
+    def test_surfaces_draw_on_the_axes_given(
+        self, plotter: Callable[..., Any], fes_file: Path
+    ) -> None:
+        fig, ax = plt.subplots()
+
+        returned = plotter(fes_file, ax=ax, save=False, show=False)
+
+        assert returned == (fig, ax)
+        assert ax.lines
+        assert plt.get_fignums() == [fig.number]
+
+
+class TestLabelCounts:
+    """Regression: datasets beyond the last label were silently not drawn."""
+
+    def test_plumed_runs_need_one_label_each(self, fes_file: Path) -> None:
+        with pytest.raises(ValueError, match="1 labels for 2 datasets"):
+            plot_plumed_multi([fes_file] * 2, labels=["a"], save=False, show=False)
+
+    def test_trajectories_need_one_label_each(self, md_trajectory: Path) -> None:
+        with pytest.raises(ValueError, match="1 labels for 2 datasets"):
+            plot_total_energy([md_trajectory] * 2, labels=["a"])
+
+    def test_trajectories_may_come_from_a_generator(self, md_trajectory: Path) -> None:
+        _, ax = plot_temperature(path for path in [md_trajectory] * 2)
+
+        assert len(ax.lines) == 2

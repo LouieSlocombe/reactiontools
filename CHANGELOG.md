@@ -8,6 +8,93 @@ keeps its name and its meaning.
 
 ## [Unreleased]
 
+### Removed
+
+- The `docs` extra, which nothing used. The documentation builds from
+  `docs/requirements.txt`.
+
+### Fixed
+
+- **Parallel and threaded bands work on ASE 3.30.** That release asks a band's
+  endpoints for their forces on every step, which the fixed-energy calculator
+  pinning them did not provide, so `prepare_parallel_neb`,
+  `prepare_threaded_neb` and `restart_parallel_neb` all raised
+  `PropertyNotImplementedError`. The endpoints now answer that their forces are
+  unknown; none are written to the trajectory, as before.
+- **`summarise_neb` and `plot_neb` no longer flatten a band whose images share
+  one calculator.** A shared calculator holds only the last result it computed,
+  and that one energy was reported for every image, giving a barrier of zero.
+  Those images are now evaluated individually.
+- `prepare_neb` raises the same `ValueError` as the parallel and threaded
+  builders when asked for fewer than three images, rather than an `IndexError`
+  from inside ASE.
+- **Plots land where they are told to.** `plot_neb`, `plot_irc`, `plot_plumed`
+  and `plot_plumed_multi` ignored `ax` unless `fig` came with it, and the
+  `plot_fes_*` functions ignored `fig` unless `ax` did; both drew on a new
+  figure instead. Either is now enough on its own.
+- `plot_fes` and `plot_plumed_fes` honour `shift_min_to_zero=False`, and
+  `plot_fes` and `plot_fes_path` no longer label energies of an unknown unit as
+  kJ/mol. The surface was being prepared twice, the second time with defaults.
+- A surface written by `run_opes_reweighting(blocks=...)` is read back as the
+  1-D profile it is. Its `uncertainty` column was taken for the energy of a 2-D
+  surface.
+- `summarise_fes(temperature=...)` raises `ValueError` for a basin holding a
+  single grid point, rather than reporting an infinite `delta_f`, and
+  `FES.slice_at` refuses a transposed (`indexing="ij"`) grid rather than cutting
+  it at the wrong value.
+- `plot_plumed_multi`, `plot_temperature` and `plot_total_energy` raise
+  `ValueError` when given the wrong number of labels. The datasets left over
+  were silently not drawn.
+- `plot_fes_2d` shows the label given for a single panel, and a figure can be
+  saved under a stem containing a dot, such as `fes_0.05eV`.
+- `run_opes_fes` and `run_opes_reweighting` accept negative bounds for a 2-D
+  grid, and symbolic ones such as `"-pi"`. The bundled scripts took them for
+  missing values and exited, as did the command `plumed_input_2pt_2d` returns
+  with `f_opes=True`.
+- **The `plumed_input_*` builders size their defaults for `units="ase"`.** The
+  spring constants of the walls and the steered restraint, and the wall and
+  `LAMBDA` of `plumed_input_neb_path`, were written into an eV and angstrom
+  script with the values they have in kJ/mol and nanometres, so a
+  donor-acceptor wall was 9,600 times too stiff and a pull 96 times. They now
+  mean the same physical strength in both. Scripts in the default
+  `units="plumed"`, and any value passed explicitly, are unchanged.
+- The same builders measure a periodic `ase.Atoms` to the nearest image. A
+  hydrogen bond across a cell boundary sized its walls from the cell instead.
+- **`orca_gold_standard` names a fitting basis.** With `aux_basis=None` the
+  RI-MP2 and DLPNO-CCSD(T) stages were given none, on the belief that ORCA
+  would choose, and it does not. Each orbital basis is now paired with its own
+  `/C` set.
+- **`orca_gold_standard(reuse=True)` no longer returns another job's energies.**
+  Any finished stage in the directory was read back, whatever molecule, charge,
+  solvent or method it had been run with. It now raises `ValueError` saying what
+  differs, and leaves the finished output alone. Changing `n_procs` or
+  `maxcore` is still fine.
+- Saddle searches ask ORCA for a numerical starting Hessian where the method has
+  no analytic one: wB97M-V in `orca_calculator` (`recalc_hess` and the `irc`
+  task included) and native xTB in `orca_gold_standard`.
+- `orca_gold_standard` reports the imaginary modes of the final structure only,
+  not also those of a Hessian printed earlier in the same output, and
+  `orca_calc_preset` puts `blocks_extra` on a line of its own.
+- **`convert_xyz_to_plumed_ref` refuses a path that does not fit its
+  template.** With the wrong `atom_line`, or frames with too many atoms, it
+  wrote a reference with atoms missing (for a template written by ASE and the
+  default `atom_line`, all of them) and reported nothing. It now raises
+  `ValueError` before writing, and reads files with blank lines between frames.
+- `estimate_path_lambda(length_unit="A")` warns about the same paths as `"nm"`,
+  and `read_xyz` refuses an atom with fewer than three coordinates.
+- The interior images of a new band no longer inherit `info["converged"]` from
+  the relaxed end state they were copied from. A band read back from its
+  trajectory claimed to have converged whether it had or not.
+- `optimise_ts` prints its starting energy to three decimals rather than three
+  significant figures, and `seed_minima_from_ts` counts the relaxations that
+  are left when one fails.
+- `plumed_calculator` puts the original calculator back when PLUMED rejects its
+  input, not only once the block has been entered.
+- The source distribution carries what its tests import, so they can be run from
+  it.
+
+## [1.1.0] — 2026-10-07
+
 ### Added
 
 - **The saddle-point searches are part of the package.** `optimise_ts`,
@@ -190,7 +277,8 @@ this is what makes `pip install reactiontools` possible at all.
   `optimise_irc` and `sella_ts_search` use it, they import it on demand, and
   each raises an `ImportError` carrying the install command when it is missing:
   `pip install git+https://github.com/LouieSlocombe/sella.git`. Everything else
-  works without it. (Superseded in Unreleased: it is part of the package now.)
+  works without it. (Superseded in 1.1.0: it is part of the package now.)
 
-[Unreleased]: https://github.com/LouieSlocombe/reactiontools/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/LouieSlocombe/reactiontools/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/LouieSlocombe/reactiontools/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/LouieSlocombe/reactiontools/releases/tag/v1.0.0

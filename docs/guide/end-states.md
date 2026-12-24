@@ -32,10 +32,22 @@ neb = prepare_neb(atoms, product, calc, n_images=7)
 Pass `optimise_after=False` to skip the relaxation and get the rigid swap
 alone, in which case no calculator is needed.
 
+## Moving a proton across a hydrogen bond
+
+`swap_bonding_configuration` builds the product of a proton transfer. It moves
+the hydrogen to the acceptor's side of its hydrogen bond, keeping the bond length
+it had to the donor. Pass lists to move several at once:
+
+```python
+from reactiontools import optimise_geom, swap_bonding_configuration
+
+product = swap_bonding_configuration(atoms, donor, hydrogen, acceptor)
+product = optimise_geom(product, calc)
+```
+
 ## Seeding a product from a transition state
 
-The two functions above build a product out of what the reaction is known to
-do. When that is not known, but a transition state is already to hand -- from a
+Both of those build a product out of what the reaction is known to do. When that is not known, but a transition state is already to hand -- from a
 scan, a database, or a saddle search that started from something else --
 `seed_product_from_ts` builds one out of the saddle instead. It interpolates
 from the reactant to the transition state geodesically, reads the direction the
@@ -91,8 +103,8 @@ neb = prepare_neb(reactant, product, calc, n_images=7)
 TS energy:     3.689 eV
 TS max force:  0.005 eV/A
 Minima found:  2
-  0  barrier 0.374 eV   0.403 A from the TS   3 of 6
-  1  barrier 0.372 eV   0.398 A from the TS   3 of 6
+  0  barrier 0.374 eV   0.403 A from the TS   5 of 10
+  1  barrier 0.372 eV   0.398 A from the TS   5 of 10
 Connecting:    minima 0 and 1
 Discarded:     0 stalled, 0 unconverged, 0 failed
 ```
@@ -119,8 +131,8 @@ one basin fragment into several as the rattle's leftover translation and
 rotation -- which no optimiser removes, the force along a rigid mode being zero
 -- pile up.
 
-Nothing here checks that `ts` is a saddle; `get_vibrations` does that, and costs
-more than the whole search. `ts_fmax` on the summary is the cheap stand-in.
+Nothing here checks that `ts` is a saddle; `get_vibrations` does that, for six
+force evaluations per free atom. `ts_fmax` on the summary is the cheap stand-in.
 
 `optimise_irc` answers the same question properly, by following the true
 reaction coordinate downhill from a converged saddle, and costs hundreds of

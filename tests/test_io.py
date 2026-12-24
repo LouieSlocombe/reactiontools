@@ -299,6 +299,56 @@ class TestConvertXyzToPlumedRef:
         ]
         assert len(atom_lines) == 2
 
+    @pytest.mark.parametrize(
+        "atom_line, atoms, records",
+        [
+            ("HETATM", 2, 0),  # ASE writes ATOM, and the default is HETATM
+            ("ATOM", 1, 2),
+            ("ATOM", 3, 2),
+        ],
+    )
+    def test_a_frame_that_does_not_fit_the_template_is_refused(
+        self, tmp_path: Path, atom_line: str, atoms: int, records: int
+    ) -> None:
+        template = tmp_path / "index_atoms.pdb"
+        template.write_text(
+            _pdb_line(serial=90, name=" O1 ", element="O")
+            + _pdb_line(serial=91, name=" H1 ", element="H")
+        )
+        before = template.read_text()
+        xyz = tmp_path / "path.xyz"
+        with open(xyz, "w") as handle:
+            write_xyz_frame(handle, ["O", "H", "H"][:atoms], [(0.0, 0.0, 0.0)] * atoms)
+
+        out = tmp_path / "neb_path.pdb"
+        message = f"has {atoms} atoms but .* has {records} {atom_line} records"
+        with pytest.raises(ValueError, match=message):
+            convert_xyz_to_plumed_ref(xyz, template, out, atom_line=atom_line)
+
+        assert not out.exists()
+        assert template.read_text() == before
+
+    def test_blank_lines_between_frames_are_ignored(self, tmp_path: Path) -> None:
+        template = tmp_path / "index_atoms.pdb"
+        template.write_text(_pdb_line(serial=1, name=" O1 ", element="O"))
+        xyz = tmp_path / "path.xyz"
+        xyz.write_text("1\na\nO 0.0 0.0 0.0\n\n1\nb\nO 1.0 0.0 0.0\n\n")
+
+        out = tmp_path / "neb_path.pdb"
+        convert_xyz_to_plumed_ref(xyz, template, out, atom_line="ATOM")
+        assert out.read_text().count("ENDMDL") == 2
+
+    def test_a_truncated_xyz_is_refused(self, tmp_path: Path) -> None:
+        template = tmp_path / "index_atoms.pdb"
+        template.write_text(_pdb_line(serial=1, name=" O1 ", element="O"))
+        xyz = tmp_path / "path.xyz"
+        xyz.write_text("1\na\nO 0.0 0.0 0.0\n1\nb\n")
+
+        out = tmp_path / "neb_path.pdb"
+        with pytest.raises(ValueError, match="Incorrect XYZ file format"):
+            convert_xyz_to_plumed_ref(xyz, template, out, atom_line="ATOM")
+        assert not out.exists()
+
     def test_an_empty_xyz_writes_nothing_rather_than_failing(
         self, tmp_path: Path
     ) -> None:

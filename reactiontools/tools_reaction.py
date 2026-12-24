@@ -41,6 +41,7 @@ from typing import Any, TextIO
 import numpy as np
 from ase import Atoms
 from ase.calculators.calculator import Calculator
+from ase.calculators.singlepoint import SinglePointCalculator
 from ase.calculators.socketio import SocketIOCalculator
 from ase.io import read
 from ase.mep import NEB
@@ -443,8 +444,9 @@ def _build_band(
 ) -> NEB:
     """Build an interpolated NEB whose images carry no calculators yet.
 
-    Shared by :func:`prepare_neb` and :func:`prepare_parallel_neb`, which
-    differ only in how they attach calculators afterwards.
+    Shared by :func:`prepare_neb`, :func:`prepare_parallel_neb` and
+    :func:`prepare_threaded_neb`, which differ only in how they attach
+    calculators afterwards.
 
     Parameters
     ----------
@@ -472,7 +474,17 @@ def _build_band(
     -------
     ase.mep.NEB
         Interpolated band with ``image.calc`` still ``None`` throughout.
+
+    Raises
+    ------
+    ValueError
+        If ``n_images`` is less than three.
     """
+    if n_images < 3:
+        raise ValueError(
+            f"n_images must be at least 3 to leave an interior image to "
+            f"relax, got {n_images}"
+        )
     if geo_int:
         # Just the two end states: geodesic_interpolate bisects its way up to
         # n_images itself. Handing it a list already n_images long -- padded
@@ -488,6 +500,11 @@ def _build_band(
             + [reactant.copy() for _ in range(n_images - 2)]
             + [product]
         )
+
+    for image in neb_images[1:-1]:
+        # Copied from an end state along with the rest of its info, where it
+        # says that end state was relaxed. Nothing has relaxed this image.
+        image.info.pop("converged", None)
 
     neb = NEB(
         neb_images,
@@ -646,7 +663,7 @@ def prepare_neb(
     calc : ase.calculators.Calculator
         Calculator copied onto each NEB image.
     n_images : int, optional
-        Total number of images, including endpoints.
+        Total number of images, including endpoints. Must be at least three.
     climb : bool, optional
         Enable the climbing-image NEB variant.
     rm_ro_trans : bool, optional
@@ -672,6 +689,11 @@ def prepare_neb(
     -------
     ase.mep.NEB
         Configured NEB object.
+
+    Raises
+    ------
+    ValueError
+        If ``n_images`` is less than three.
     """
     neb = _build_band(
         reactant,
@@ -849,9 +871,12 @@ class _FixedEnergy(Calculator):
     an energy once the atoms have moved. Rigid-body motion leaves the energy
     unchanged, so returning the stored value stays correct.
 
-    Forces are deliberately not implemented — the band only ever asks the
-    endpoints for their energy, and writing zeros to the trajectory would
-    claim a converged minimum that was never verified.
+    Forces are deliberately not among the implemented properties, so none are
+    written to the trajectory: zeros there would claim a converged minimum
+    that was never verified. ASE 3.30 and later nonetheless ask each endpoint
+    for its forces on every call, discarding the answer, so
+    :meth:`get_forces` returns NaN rather than raising and taking the band
+    down with it.
     """
 
     implemented_properties = ["energy", "free_energy"]
@@ -889,6 +914,22 @@ class _FixedEnergy(Calculator):
         """
         super().calculate(atoms, properties, system_changes or [])
         self.results = {"energy": self.energy, "free_energy": self.energy}
+
+    def get_forces(self, atoms: Atoms) -> np.ndarray:
+        """Answer that the forces are unknown, without evaluating anything.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms
+            Structure being asked about, which sets the shape.
+
+        Returns
+        -------
+        numpy.ndarray
+            NaN for every component, of shape ``(n_atoms, 3)``. Not stored in
+            ``results``, so nothing downstream can mistake it for a result.
+        """
+        return np.full((len(atoms), 3), np.nan)
 
 
 def _cached_energy(atoms: Atoms) -> float | None:
@@ -1186,11 +1227,6 @@ def prepare_parallel_neb(
         # The sockets are shut by now, but the band carries its energies.
         ts = get_ts_image(images)
     """
-    if n_images - 2 < 1:
-        raise ValueError(
-            f"n_images must be at least 3 to leave an interior image to "
-            f"relax, got {n_images}"
-        )
     _require_single_rank("prepare_parallel_neb")
 
     # Read the endpoint energies before copying: Atoms.copy() drops the
@@ -1291,11 +1327,6 @@ def prepare_threaded_neb(
         neb = prepare_threaded_neb(reactant, product, make_calc, n_images=7)
         images = optimise_neb(neb, fmax=0.05)
     """
-    if n_images - 2 < 1:
-        raise ValueError(
-            f"n_images must be at least 3 to leave an interior image to "
-            f"relax, got {n_images}"
-        )
     _require_single_rank("prepare_threaded_neb")
 
     # Read the endpoint energies before copying: Atoms.copy() drops the
@@ -1420,24 +1451,33 @@ def _get_energy(image: Atoms, calc: Calculator | None) -> float:
     without one gets its own deepcopy of ``calc``, so images never share
     calculator state.
 
+    A live calculator only counts as carrying the energy while its result
+    still belongs to this image. Images that share one all see whichever
+    result it computed last, which would flatten the whole profile to a single
+    number; those are evaluated afresh. A stored single-point result is taken
+    as it is even if the image has since moved, because the usual reason is a
+    band centred or aligned for plotting, which leaves the energy alone.
+
     Parameters
     ----------
     image : ase.Atoms
         Image whose energy is wanted.
     calc : ase.calculators.Calculator or None
-        Fallback calculator for images that carry no energy.
+        Fallback calculator for images that carry no energy. Without one,
+        the image's own calculator is run instead.
 
     Returns
     -------
     float
         Potential energy in eV.
     """
-    if image.calc is not None:
-        try:
-            return image.calc.results["energy"]
-        except (AttributeError, KeyError):
-            pass
-    image.calc = copy.deepcopy(calc)
+    energy = _cached_energy(image)
+    if energy is None and isinstance(image.calc, SinglePointCalculator):
+        energy = image.calc.results.get("energy")
+    if energy is not None:
+        return energy
+    if calc is not None:
+        image.calc = copy.deepcopy(calc)
     return image.get_potential_energy()
 
 
@@ -1651,8 +1691,8 @@ def optimise_ts(
     ts_image = ts_image.copy()
     ts_image.calc = calc
 
-    print(f"Initial energy: {ts_image.get_potential_energy():.3} eV", flush=True)
-    print(f"Initial max force: {get_fmax(ts_image):.3} eV/A", flush=True)
+    print(f"Initial energy: {ts_image.get_potential_energy():.3f} eV", flush=True)
+    print(f"Initial max force: {get_fmax(ts_image):.3f} eV/A", flush=True)
 
     sella_ts = Sella(
         ts_image,
@@ -1781,6 +1821,11 @@ def get_vibrations(atoms: Atoms, calc: Calculator) -> np.ndarray:
     Mostly used to characterise a stationary point: a minimum has all-real
     frequencies, while a transition state from :func:`optimise_ts` should show
     exactly one imaginary mode, which ASE reports as a complex number.
+
+    Nothing is projected out, so a free molecule also returns its six rigid
+    motions (five if it is linear). Those are zero in principle; in practice
+    they come out as up to some tens of cm⁻¹, and any of them may be imaginary.
+    Leave them out of the count.
 
     The displacement cache ASE writes is removed before and after the run, so
     a stale cache from an earlier geometry cannot silently be reused.

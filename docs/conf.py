@@ -48,18 +48,14 @@ extensions = [
     "sphinx_design",
 ]
 
-# "build" is a stale untracked copy of the package; "build_tools/sources" is a
-# vendored plumed2 checkout. Neither should be walked.
-exclude_patterns = ["_build", "build", "build_tools", "Thumbs.db", ".DS_Store"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 # -- autodoc / autosummary ---------------------------------------------------
 
 # Where a module defines __all__, :members: honours it, so the API pages need no
 # hand-maintained name lists. That matters most for tools_sella, whose four
 # exported classes sit among nine thousand lines of machinery. The modules that
-# define no __all__ are documented member by member instead, which also picks
-# up a handful of module-level constants -- the orca_* keyword tables,
-# C_CYCLE -- that reactiontools.__all__ does not re-export.
+# define no __all__ are documented member by member instead.
 autodoc_default_options = {"members": True, "show-inheritance": True}
 autodoc_member_order = "bysource"
 autodoc_typehints = "signature"
@@ -103,4 +99,3 @@ myst_heading_anchors = 3
 
 html_theme = "furo"
 html_title = f"reactiontools {release}"
-html_static_path = ["_static"]

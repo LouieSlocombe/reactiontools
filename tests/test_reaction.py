@@ -1,6 +1,7 @@
 """Tests for reactiontools.tools_reaction."""
 
 import os
+import re
 import socket
 import warnings
 from collections.abc import Callable, Iterable
@@ -13,12 +14,10 @@ from typing import Any, Self
 import numpy as np
 import pytest
 from ase import Atoms
-from ase.build import add_adsorbate, fcc100, molecule
-from ase.calculators.calculator import PropertyNotImplementedError
+from ase.build import molecule
 from ase.calculators.emt import EMT
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.calculators.socketio import PySocketIOClient, SocketIOCalculator
-from ase.constraints import FixAtoms
 from ase.io import read
 from ase.mep import NEB
 from ase.optimize import FIRE, LBFGS
@@ -612,14 +611,6 @@ class TestOptimiseReactantProduct:
         assert product.info["converged"] is False
 
 
-@pytest.fixture
-def endpoints(water: Atoms) -> tuple[Atoms, Atoms]:
-    """A reactant and a displaced product, for band construction."""
-    product = water.copy()
-    product.positions[1] += [0.4, 0.0, 0.0]
-    return water, product
-
-
 class TestPrepareNeb:
     def test_builds_a_band_of_the_requested_length(
         self, calc: EMT, endpoints: tuple[Atoms, Atoms]
@@ -630,6 +621,13 @@ class TestPrepareNeb:
 
         assert isinstance(neb, NEB)
         assert len(neb.images) == 5
+
+    @pytest.mark.parametrize("geo_int", [True, False])
+    def test_rejects_a_band_with_no_interior(
+        self, calc: EMT, endpoints: tuple[Atoms, Atoms], geo_int: bool
+    ) -> None:
+        with pytest.raises(ValueError, match="n_images must be at least 3"):
+            prepare_neb(*endpoints, calc, n_images=2, geo_int=geo_int)
 
     def test_endpoints_are_preserved(
         self, calc: EMT, endpoints: tuple[Atoms, Atoms]
@@ -922,6 +920,24 @@ class TestOptimiseNeb:
 
         assert all(image.info["converged"] for image in images)
 
+    @pytest.mark.parametrize("geo_int", [False, True])
+    def test_a_band_on_disk_does_not_pass_for_converged(
+        self, calc: EMT, endpoints: tuple[Atoms, Atoms], geo_int: bool
+    ) -> None:
+        # The end states were relaxed and say so; the images made out of them
+        # were not, and the trajectory is written before anyone knows better.
+        reactant, product = endpoints
+        for end_state in endpoints:
+            end_state.info["converged"] = True
+        neb = prepare_neb(reactant, product, calc, n_images=5, geo_int=geo_int)
+
+        with pytest.warns(ConvergenceWarning):
+            optimise_neb(neb, fmax=0.001, steps=1, ts_traj="band.traj")
+
+        on_disk = read("band.traj", index="-5:")
+        assert len(on_disk) == 5
+        assert all("converged" not in image.info for image in on_disk[1:-1])
+
     def test_raises_instead_when_asked(
         self, calc: EMT, endpoints: tuple[Atoms, Atoms]
     ) -> None:
@@ -1173,19 +1189,14 @@ def evaluated_endpoints(endpoints: tuple[Atoms, Atoms]) -> tuple[Atoms, Atoms]:
 
 
 @pytest.fixture
-def slab_endpoints() -> tuple[Atoms, Atoms]:
+def slab_endpoints(adatom_slab: Atoms) -> tuple[Atoms, Atoms]:
     """A gold adatom hopping between hollow sites on Al(100).
 
     Periodic, so EMT can report a stress, and small enough that a full
     climbing-image band converges in a couple of seconds.
     """
-    slab = fcc100("Al", size=(2, 2, 3))
-    add_adsorbate(slab, "Au", 1.7, "hollow")
-    slab.center(axis=2, vacuum=4.0)
-    slab.set_constraint(FixAtoms(mask=[atom.tag > 1 for atom in slab]))
-
-    reactant = slab.copy()
-    product = slab.copy()
+    reactant = adatom_slab.copy()
+    product = adatom_slab.copy()
     product.positions[-1, 0] += product.cell[0, 0] / 2
     for atoms in (reactant, product):
         atoms.calc = EMT()
@@ -1430,8 +1441,29 @@ class TestPrepareConcurrentNeb:
             endpoint.rotate(30, "z")
             endpoint.positions += [1.0, 2.0, 3.0]
             assert endpoint.get_potential_energy() == pytest.approx(before)
-            with pytest.raises(PropertyNotImplementedError):
-                endpoint.get_forces()
+            # ASE 3.30 asks the endpoints for forces, so they have to answer,
+            # but with "unknown" rather than with a converged-looking zero.
+            assert np.isnan(endpoint.get_forces()).all()
+            assert "forces" not in endpoint.calc.results
+
+    def test_pinned_endpoints_write_no_forces_to_the_trajectory(
+        self,
+        concurrent_neb_builder: Callable[..., AbstractContextManager[NEB]],
+        evaluated_endpoints: tuple[Atoms, Atoms],
+    ) -> None:
+        with concurrent_neb_builder(
+            *evaluated_endpoints,
+            lambda index: EMT(),
+            n_images=5,
+            geo_int=False,
+            rm_ro_trans=False,
+        ) as neb:
+            images = optimise_neb(neb, fmax=0.05, steps=200, logfile=None)
+
+        for endpoint in (images[0], images[-1]):
+            assert "energy" in endpoint.calc.results
+            assert "forces" not in endpoint.calc.results
+        assert all("forces" in image.calc.results for image in images[1:-1])
 
     def test_leaves_the_callers_endpoints_alone(
         self,
@@ -1998,6 +2030,33 @@ class TestSummariseNeb:
         assert len(summary.energies) == len(chain)
         assert np.all(np.isfinite(summary.energies))
 
+    def test_images_sharing_a_calculator_keep_their_own_energies(
+        self, calc: EMT
+    ) -> None:
+        """Regression: a shared calculator holds only its last result.
+
+        Every image reported that one number, so the band came back flat.
+        """
+        band, expected = [], []
+        for stretch in (0.0, 0.2, 0.1):
+            image = molecule("H2O")
+            image.positions[1, 1] += stretch
+            image.calc = calc
+            expected.append(image.get_potential_energy())
+            band.append(image)
+        assert np.ptp(expected) > 0.1
+
+        assert summarise_neb(band).energies == pytest.approx(expected)
+        assert summarise_neb(band, EMT()).energies == pytest.approx(expected)
+
+    def test_a_band_moved_for_plotting_keeps_its_stored_energies(
+        self, band: list[Atoms]
+    ) -> None:
+        for image in band:
+            image.positions += [1.0, 2.0, 3.0]
+
+        assert summarise_neb(band).energies == pytest.approx([1.0, 3.5, 2.0])
+
     def test_prints_a_readable_summary(self, band: list[Atoms]) -> None:
         text = str(summarise_neb(band))
 
@@ -2109,6 +2168,20 @@ class TestOptimiseTs:
         optimise_ts(water, calc, fmax=0.5, steps=2)
 
         assert water.positions == pytest.approx(before)
+
+    def test_prints_the_whole_of_a_large_energy(
+        self, water: Atoms, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        class TotalEnergy(EMT):
+            """Energies the size a DFT code reports, not EMT's few eV."""
+
+            def calculate(self, *args: Any, **kwargs: Any) -> None:
+                super().calculate(*args, **kwargs)
+                self.results["energy"] -= 2075.0
+
+        optimise_ts(water, TotalEnergy(), fmax=0.5, steps=1)
+
+        assert re.search(r"Initial energy: -207\d\.\d{3} eV", capsys.readouterr().out)
 
     def test_records_convergence_on_the_result(self, calc: EMT, water: Atoms) -> None:
         ts = optimise_ts(water, calc, fmax=0.5, steps=2)

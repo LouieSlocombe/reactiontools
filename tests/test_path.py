@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from ase.io import read, write
 
 from reactiontools import (
     cv_from_colvar,
@@ -161,6 +162,25 @@ class TestEstimatePathLambda:
         in_angstrom = estimate_path_lambda(str(path_file), length_unit="A")
 
         assert in_angstrom == pytest.approx(in_nm / 100.0)
+
+    @pytest.mark.parametrize("spacing, warns", [(0.5, True), (3.0, False)])
+    def test_the_same_path_warns_in_either_unit(
+        self,
+        tmp_path: Path,
+        pt_pdb: Path,
+        capsys: pytest.CaptureFixture[str],
+        spacing: float,
+        warns: bool,
+    ) -> None:
+        start = read(pt_pdb)
+        end = start.copy()
+        end.positions[0, 2] += spacing * len(start) ** 0.5
+        path_file = tmp_path / "path.pdb"
+        write(path_file, [start, end])
+
+        for unit in ("nm", "A"):
+            estimate_path_lambda(str(path_file), length_unit=unit)
+            assert ("LAMBDA is very high" in capsys.readouterr().out) is warns
 
     def test_an_unknown_length_unit_is_rejected(
         self, tmp_path: Path, pt_pdb: Path
