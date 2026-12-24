@@ -42,6 +42,12 @@ keeps its name and its meaning.
   were silently not drawn.
 - `plot_fes_2d` shows the label given for a single panel, and a figure can be
   saved under a stem containing a dot, such as `fes_0.05eV`.
+- `run_opes_fes` and `run_opes_reweighting` accept negative bounds for a 2-D
+  grid, and symbolic ones such as `"-pi"`. The bundled scripts took them for
+  missing values and exited, as did the command `plumed_input_2pt_2d` returns
+  with `f_opes=True`.
+- `plumed_calculator` puts the original calculator back when PLUMED rejects its
+  input, not only once the block has been entered.
 
 ## [1.1.0] — 2026-10-07
 

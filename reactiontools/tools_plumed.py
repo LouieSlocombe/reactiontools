@@ -176,8 +176,9 @@ def plumed_metad_input(
     cvs : sequence of str
         Collective-variable lines in PLUMED syntax, each labelled, as in
         ``"d1: DISTANCE ATOMS=1,2"``. :func:`plumed_selection` formats the
-        atom lists. Passed through untouched, so any PLUMED action can be
-        used.
+        atom lists. Passed through untouched, so any PLUMED action yielding a
+        single value can be used. Every label is biased, so a helper such as
+        a ``COM`` or ``GROUP`` line does not belong here.
     sigma : float or sequence of float
         Gaussian width per collective variable, in the units of that variable.
         A single value is used for all of them.
@@ -382,6 +383,11 @@ def plumed_calculator(
         )
     except ImportError as exc:
         raise ImportError(_PLUMED_HINT) from exc
+    except Exception:
+        # PLUMED reads the input during construction, after the calculator has
+        # hung itself on the atoms, so a line it rejects gets here.
+        atoms.calc = previous
+        raise
 
     # `with biased`: its __exit__ is what finalises PLUMED and flushes the
     # files, and it has to run even if the dynamics raises partway through.
@@ -406,7 +412,7 @@ def _grid_bound(value: float | str | Sequence[float]) -> str:
     str
         The value, or the sequence joined with commas.
     """
-    if np.isscalar(value) or isinstance(value, str):
+    if np.isscalar(value):
         return str(value)
     return ",".join(str(item) for item in value)
 
@@ -447,7 +453,7 @@ def sum_hills_files(outfile: str | Path = "fes.dat") -> list[Path]:
     pattern = re.compile(rf"^{re.escape(outfile.name)}(\d+)\.dat$")
 
     numbered = []
-    for path in (outfile.parent or Path(".")).iterdir():
+    for path in outfile.parent.iterdir():
         match = pattern.match(path.name)
         if match is not None:
             numbered.append((int(match.group(1)), path))
@@ -703,6 +709,52 @@ def combine_colvar_files(
     return target
 
 
+def _opes_grid_args(
+    script: str,
+    grid_min: float | str | Sequence[float] | None,
+    grid_max: float | str | Sequence[float] | None,
+    grid_bin: int | str | Sequence[int] | None,
+) -> list[str]:
+    """Serialise the output grid for one of the bundled OPES scripts.
+
+    The bounds go out as ``--min=VALUE``, not as two words the way
+    :func:`_sum_hills_command` writes them for PLUMED's own parser. These
+    scripts use argparse, which takes a separate word starting with a minus
+    sign for another option unless it is one plain number, so ``--min -3,-3``
+    and ``--min -pi`` are both refused.
+
+    Parameters
+    ----------
+    script : str
+        Name of the script, quoted in the error message.
+    grid_min, grid_max : float, str, sequence of float or None
+        Bounds of the output grid, one per collective variable.
+    grid_bin : int, str, sequence of int or None
+        Number of bins per collective variable.
+
+    Returns
+    -------
+    list of str
+        The arguments, empty when nothing was given.
+
+    Raises
+    ------
+    ValueError
+        If only one of *grid_min* and *grid_max* is given.
+    """
+    if (grid_min is None) != (grid_max is None):
+        raise ValueError(
+            f"Give both grid_min and grid_max or neither; {script} needs the "
+            f"two bounds together to size its grid."
+        )
+    args = []
+    if grid_min is not None:
+        args += [f"--min={_grid_bound(grid_min)}", f"--max={_grid_bound(grid_max)}"]
+    if grid_bin is not None:
+        args += ["--bin", _grid_bound(grid_bin)]
+    return args
+
+
 def _opes_fes_command(
     state: str | Path = "STATE",
     outfile: str | Path = "fes.dat",
@@ -733,6 +785,7 @@ def _opes_fes_command(
         Thermal energy in the energy units of the state file -- kJ/mol for a
         run driven from OpenMM, which is what
         :func:`~reactiontools.tools_units.thermal_energy` returns by default.
+        The script stops without it, unless *extra* gives it ``--temp``.
     extra : sequence of str, optional
         Further arguments appended to the command line.
 
@@ -746,12 +799,6 @@ def _opes_fes_command(
     ValueError
         If only one of *grid_min* and *grid_max* is given.
     """
-    if (grid_min is None) != (grid_max is None):
-        raise ValueError(
-            "Give both grid_min and grid_max or neither; FES_from_State.py "
-            "needs the two bounds together to size its grid."
-        )
-
     # sys.executable, not "python3": the scripts need this environment's
     # pandas, and whatever "python3" resolves to on PATH may not have it.
     cmd = [
@@ -762,10 +809,7 @@ def _opes_fes_command(
         "--outfile",
         str(outfile),
     ]
-    if grid_min is not None:
-        cmd += ["--min", _grid_bound(grid_min), "--max", _grid_bound(grid_max)]
-    if grid_bin is not None:
-        cmd += ["--bin", _grid_bound(grid_bin)]
+    cmd += _opes_grid_args("FES_from_State.py", grid_min, grid_max, grid_bin)
     if kt is not None:
         cmd += ["--kt", f"{float(kt):.6g}"]
     if extra:
@@ -806,7 +850,9 @@ def run_opes_fes(
         Number of bins per collective variable.
     kt : float or None, optional
         Thermal energy in the energy units of the state file. See
-        :func:`~reactiontools.tools_units.thermal_energy`.
+        :func:`~reactiontools.tools_units.thermal_energy`. The script stops
+        without it, unless *extra* gives a temperature in kelvin instead, as
+        ``["--temp", "300"]``.
     extra : sequence of str, optional
         Further arguments appended to the command line, for the options
         without their own keyword here -- ``--deltaFat``, ``--all_stored``,
@@ -895,9 +941,10 @@ def _opes_reweighting_command(
         ``sort_by_time=False``, one block per walker makes that the
         cross-walker error.
     stride : int or None, optional
-        Also write the surface every *stride* samples, numbered like
-        :func:`run_sum_hills`'s convergence series. The script treats this
-        and *blocks* as alternatives.
+        Write a running surface every *stride* samples instead of the single
+        final one: ``fes_1.dat``, ``fes_2.dat`` and so on for the default
+        *outfile*, which is itself not written. The script treats this and
+        *blocks* as alternatives.
     skiprows : int or None, optional
         Initial rows to discard, the transient before the bias settled.
     extra : sequence of str, optional
@@ -915,12 +962,6 @@ def _opes_reweighting_command(
         If only one of *grid_min* and *grid_max* is given, or both *blocks*
         and *stride* are.
     """
-    if (grid_min is None) != (grid_max is None):
-        raise ValueError(
-            "Give both grid_min and grid_max or neither; "
-            "FES_from_Reweighting.py needs the two bounds together to size "
-            "its grid."
-        )
     if blocks is not None and stride is not None:
         raise ValueError(
             "FES_from_Reweighting.py treats --blocks and --stride as "
@@ -945,10 +986,7 @@ def _opes_reweighting_command(
         cmd += ["--cv", _grid_bound(cv)]
     if bias is not None:
         cmd += ["--bias", str(bias)]
-    if grid_min is not None:
-        cmd += ["--min", _grid_bound(grid_min), "--max", _grid_bound(grid_max)]
-    if grid_bin is not None:
-        cmd += ["--bin", _grid_bound(grid_bin)]
+    cmd += _opes_grid_args("FES_from_Reweighting.py", grid_min, grid_max, grid_bin)
     if blocks is not None:
         cmd += ["--blocks", str(blocks)]
     if stride is not None:
@@ -1018,10 +1056,13 @@ def run_opes_reweighting(
         Number of bins per collective variable.
     blocks : int or None, optional
         Number of blocks for the uncertainty column -- one per walker on
-        an unsorted merge.
+        an unsorted merge. The surface of each block is written too, numbered
+        as for *stride*.
     stride : int or None, optional
-        Also write the surface every *stride* samples, as a convergence
-        series.
+        Write a running surface every *stride* samples instead of the single
+        final one, as a convergence series: ``fes_1.dat``, ``fes_2.dat`` and
+        so on for the default *outfile*, which is itself not written.
+        :func:`~reactiontools.fes_series_files` lists them in order.
     skiprows : int or None, optional
         Initial rows to discard, the transient before the bias settled.
     extra : sequence of str, optional

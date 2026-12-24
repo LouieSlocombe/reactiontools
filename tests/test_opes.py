@@ -1,6 +1,5 @@
 """Tests for the bundled OPES post-processing scripts and the runner for them."""
 
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -9,6 +8,7 @@ import numpy as np
 import pytest
 
 from reactiontools.opes import script_path
+from reactiontools.tools_fes import as_fes
 from reactiontools.tools_plumed import (
     _opes_fes_command,
     _opes_reweighting_command,
@@ -47,14 +47,13 @@ class TestOpesFesCommand:
     def test_the_grid_is_left_out_when_no_bounds_are_given(self) -> None:
         cmd = _opes_fes_command()
 
-        assert "--min" not in cmd
-        assert "--max" not in cmd
+        assert not any(arg.startswith(("--min", "--max")) for arg in cmd)
 
     def test_bounds_and_bins_are_passed_through(self) -> None:
         cmd = _opes_fes_command(grid_min=-1.1, grid_max=1.1, grid_bin=200)
 
-        assert cmd[cmd.index("--min") + 1] == "-1.1"
-        assert cmd[cmd.index("--max") + 1] == "1.1"
+        assert "--min=-1.1" in cmd
+        assert "--max=1.1" in cmd
         assert cmd[cmd.index("--bin") + 1] == "200"
 
     def test_a_multi_dimensional_grid_is_comma_joined(self) -> None:
@@ -62,7 +61,8 @@ class TestOpesFesCommand:
             grid_min=[-1.1, -1.1], grid_max=[1.1, 1.1], grid_bin=[200, 200]
         )
 
-        assert cmd[cmd.index("--min") + 1] == "-1.1,-1.1"
+        assert "--min=-1.1,-1.1" in cmd
+        assert "--max=1.1,1.1" in cmd
         assert cmd[cmd.index("--bin") + 1] == "200,200"
 
     def test_kt_is_formatted_rather_than_dumped_at_full_precision(self) -> None:
@@ -94,32 +94,18 @@ def test_two_dimensional_reweighting_supports_rectangular_grids(tmp_path: Path) 
     )
     output = tmp_path / "fes.dat"
 
-    subprocess.run(
-        [
-            sys.executable,
-            str(script_path("FES_from_Reweighting.py")),
-            "--colvar",
-            str(colvar),
-            "--outfile",
-            str(output),
-            "--cv",
-            "cv_x,cv_y",
-            "--bias",
-            "NO",
-            "--sigma",
-            "0.2,0.3",
-            "--kt",
-            "1.0",
-            "--min",
-            "0.0,0.0",
-            "--max",
-            "1.0,1.0",
-            "--bin",
-            "2,3",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
+    # Negative, because argparse takes "--min -0.5,-0.5" for a missing value.
+    run_opes_reweighting(
+        sigma=(0.2, 0.3),
+        kt=1.0,
+        colvar=colvar,
+        outfile=output,
+        cv=("cv_x", "cv_y"),
+        bias="NO",
+        grid_min=(-0.5, -0.5),
+        grid_max=(1.0, 1.0),
+        grid_bin=(2, 3),
+        verbose=False,
     )
 
     grid = np.loadtxt(output, comments="#!")
@@ -171,8 +157,8 @@ class TestOpesReweightingCommand:
 
         assert cmd[cmd.index("--sigma") + 1] == "0.2,0.3"
         assert cmd[cmd.index("--cv") + 1] == "phi,psi"
-        assert cmd[cmd.index("--min") + 1] == "0.0,0.0"
-        assert cmd[cmd.index("--max") + 1] == "1.0,2.0"
+        assert "--min=0.0,0.0" in cmd
+        assert "--max=1.0,2.0" in cmd
         assert cmd[cmd.index("--bin") + 1] == "10,20"
 
     def test_a_column_number_works_as_the_cv(self) -> None:
@@ -267,3 +253,9 @@ def test_independent_walkers_are_combined_and_reweighted_for_real(
     grid = np.loadtxt(tmp_path / "fes.dat", comments="#!")
     assert grid.shape == (5, 3)  # cv, free energy, cross-walker uncertainty
     assert np.isfinite(grid).all()
+
+    # The error bar is not a third dimension: read back, this is still 1-D.
+    surface = as_fes(tmp_path / "fes.dat")
+    assert surface.ndim == 1
+    assert surface.cv_labels == ["cv_x"]
+    assert surface.energy == pytest.approx(grid[:, 1])
