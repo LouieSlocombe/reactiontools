@@ -5,7 +5,8 @@ arguments at module scope, so importing one would try to read ``sys.argv``.
 :func:`~reactiontools.tools_plumed.run_opes_fes` runs ``FES_from_State.py`` and
 :func:`~reactiontools.tools_plumed.run_opes_reweighting` runs
 ``FES_from_Reweighting.py``, each as a subprocess, which is the only way they
-are meant to be used from Python.
+are meant to be used from Python. ``State_from_Kernels.py`` rebuilds a missing
+``STATE`` file from the kernels; it has no wrapper, and calls ``plumed`` itself.
 
 Making this directory a package is what ensures the scripts ship in wheels, and
 gives :func:`script_path` somewhere to resolve them from.

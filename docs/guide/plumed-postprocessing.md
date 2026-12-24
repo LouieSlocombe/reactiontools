@@ -147,13 +147,18 @@ expect), or unsorted to keep each walker contiguous and get cross-walker error
 bars from `blocks`:
 
 ```python
-from reactiontools import combine_colvar_files, run_opes_reweighting
+from reactiontools import (
+    combine_colvar_files,
+    run_opes_reweighting,
+    thermal_energy,
+)
 
 combine_colvar_files(
     [f"walker_{i:03d}/COLVAR" for i in range(4)], sort_by_time=False
 )
 run_opes_reweighting(
-    sigma=0.1, kt=2.494, cv="phi",
+    # kt in the energy unit of the COLVAR files: "kJ/mol" for an OpenMM run
+    sigma=0.1, kt=thermal_energy(300, "eV"), cv="phi",
     grid_min=-3.14, grid_max=3.14, grid_bin=100, blocks=4,
 )
 ```

@@ -7,7 +7,7 @@
 
 ## Modules
 
-Every name below is also re-exported at the top level, so
+Every name below except `opes.script_path` is also re-exported at the top level, so
 `from reactiontools import optimise_neb` and
 `from reactiontools.tools_reaction import optimise_neb` are equivalent.
 

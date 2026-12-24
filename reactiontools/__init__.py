@@ -23,7 +23,7 @@ here:
     following ``optimise_irc`` does. :class:`Sella` walks a transition-state
     guess uphill to a true first-order saddle by accumulating curvature from
     the gradients it already needs, rather than building a Hessian by finite
-    differences, and works in redundant internal coordinates by default;
+    differences, in Cartesian or, on request, redundant internal coordinates;
     :class:`IRC` follows the path downhill from that saddle to the minima
     either side of it. ``Internals`` and ``Constraints`` are there for driving
     either of them under constraints.
