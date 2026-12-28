@@ -25,7 +25,7 @@ Every plotting function shares the same conventions:
 * ``max_energy`` masks poorly sampled regions instead of letting them
   dominate the colour scale,
 * ``filename=None`` means *do not write anything*; passing a name without an
-  extension writes every format in ``formats``,
+  extension writes both PNG and PDF,
 * the return value is always ``(fig, ax)``.
 
 Energies are assumed to be in kJ/mol unless told otherwise, because that is
@@ -57,7 +57,7 @@ from matplotlib.colors import Colormap
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 
-from .tools_style import _finalise, _style_axes, ax_plot
+from .tools_style import _finalise, _resolve_axes, _style_axes, ax_plot
 from .tools_units import (
     DEFAULT_ENERGY_UNIT,
     ENERGY_UNITS,
@@ -382,7 +382,8 @@ class FES:
         Raises
         ------
         ValueError
-            If the surface is not a 2-D surface on a regular grid.
+            If the surface is not a 2-D surface on a regular grid, or its
+            grid is transposed, as ``np.meshgrid(..., indexing="ij")`` gives.
         """
         if self.ndim != 2 or not self.regular:
             raise ValueError(
@@ -393,6 +394,11 @@ class FES:
 
         # Grids are stored as (n_cv2, n_cv1); axis 0 varies along the columns.
         axis_values = self.cvs[axis][0, :] if axis == 0 else self.cvs[axis][:, 0]
+        if axis_values.size > 1 and np.ptp(axis_values) == 0:
+            raise ValueError(
+                "Slicing needs grids shaped (n_cv2, n_cv1), as np.meshgrid "
+                "gives by default; transpose cvs and energy first"
+            )
         index = int(np.argmin(np.abs(axis_values - value)))
         other = 1 - axis
         if axis == 0:
@@ -457,7 +463,7 @@ def _fes_from_plumed(
         Columns to use, ordered ``(cv1, energy)`` or ``(cv1, cv2, energy)``.
         By default the leading columns are used, which matches the layout
         written by ``plumed sum_hills`` and the OPES scripts once derivative
-        columns have been dropped.
+        and ``uncertainty`` columns have been set aside.
     cv_labels : sequence of str or None, optional
         Override the collective-variable labels taken from the header.
     energy_label : str or None, optional
@@ -480,19 +486,24 @@ def _fes_from_plumed(
 
     if columns is None:
         # 2 columns -> 1-D FES, anything else -> use the first three columns.
-        indices = list(range(min(n_columns, 3)))
+        # A block-averaged surface carries its error bar as a last column,
+        # which would otherwise pass for the energy of a 2-D surface.
+        fields = plumed.fields or [None] * n_columns
+        indices = [i for i, name in enumerate(fields) if name != "uncertainty"][:3]
     else:
         indices = [plumed.index(column) for column in columns]
         if len(indices) not in (2, 3):
             raise ValueError(f"columns must select 2 or 3 fields, got {len(indices)}")
 
-    defaults = ["CV1", "CV2", r"$F$"] if len(indices) == 3 else ["CV1", r"$F$"]
-    labels = [plumed.label(index, default) for index, default in zip(indices, defaults)]
+    labels = [
+        plumed.label(index, default)
+        for index, default in zip(indices[:-1], ("CV1", "CV2"))
+    ]
     # Stack explicitly: two or three rows of file data must not be mistaken
     # for a row-oriented coordinate array.
     return _fes_from_array(
         plumed.data[:, indices].T,
-        cv_labels=list(cv_labels) if cv_labels else labels[:-1],
+        cv_labels=list(cv_labels) if cv_labels else labels,
         energy_label=energy_label,
     )
 
@@ -648,7 +659,8 @@ def as_fes(
         If the source cannot be read as a surface, or if *energy_unit* is
         asked for without a *source_unit* to convert from.
     KeyError
-        If either unit is not one of :data:`ENERGY_UNITS`.
+        If a conversion is asked for and either unit is not one of
+        :data:`ENERGY_UNITS`.
     """
     if isinstance(source, FES):
         fes = FES(
@@ -1015,41 +1027,6 @@ def _resolve_colors(
     return colors
 
 
-def _figure_from_axes(
-    fig: Figure | None,
-    axes: Axes | Sequence[Axes] | np.ndarray,
-) -> Figure:
-    """Resolve and validate the figure which owns supplied axes.
-
-    Parameters
-    ----------
-    fig : matplotlib.figure.Figure or None
-        Figure the caller supplied alongside the axes, checked against them
-        when it is not ``None``.
-    axes : matplotlib.axes.Axes or sequence of matplotlib.axes.Axes
-        The axes to be drawn on, in any array shape.
-
-    Returns
-    -------
-    matplotlib.figure.Figure
-        The figure the axes belong to.
-
-    Raises
-    ------
-    ValueError
-        If the axes are spread over more than one figure, or *fig* is not the
-        figure that owns them.
-    """
-    axes = np.atleast_1d(axes).ravel()
-    owners = {axis.figure for axis in axes}
-    if len(owners) != 1:
-        raise ValueError("All supplied axes must belong to the same figure")
-    owner = owners.pop()
-    if fig is not None and fig is not owner:
-        raise ValueError("The supplied figure does not own the supplied axes")
-    return owner
-
-
 def _shared_levels(
     fes_list: Sequence[FES],
     levels: int | Sequence[float] | np.ndarray,
@@ -1236,10 +1213,21 @@ def _basin_free_energy(
     -------
     float
         The basin's free energy.
+
+    Raises
+    ------
+    ValueError
+        If there is an integral to take and only one grid point to take it
+        over, whose zero width would make the free energy infinite.
     """
     energy = fes.energy[mask]
     if kt is None:
         return float(np.min(energy))
+    if energy.size < 2:
+        raise ValueError(
+            "A basin needs at least two sampled grid points to integrate over; "
+            "widen it, or leave temperature out to compare the minima instead."
+        )
     weights = np.exp(-(energy - reference) / kt)
     return float(reference - kt * np.log(np.trapezoid(weights, fes.cvs[0][mask])))
 
@@ -1549,10 +1537,7 @@ def plot_fes_1d(
     label_list = _resolve_labels(labels, len(fes_list), template=label_template)
     fes_list, label_list = _keep_last(fes_list, label_list, max_datasets)
 
-    if ax is None:
-        fig, ax = plt.subplots(figsize=fig_size, constrained_layout=True)
-    else:
-        fig = _figure_from_axes(fig, ax)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
 
     for fes, label in zip(fes_list, label_list):
         ax.plot(fes.cvs[0], fes.energy, label=label, **plot_kwargs)
@@ -1673,17 +1658,14 @@ def plot_fes_2d(
     fes_list, label_list = _keep_last(fes_list, label_list, max_datasets)
 
     n_panels = len(fes_list)
-    if ax is None:
-        fig, ax = plt.subplots(
-            nrows=1,
-            ncols=n_panels,
-            figsize=_default_grid_size(n_panels, fig_size),
-            sharex=True,
-            sharey=True,
-            constrained_layout=True,
-        )
-    else:
-        fig = _figure_from_axes(fig, ax)
+    fig, ax = _resolve_axes(
+        fig,
+        ax,
+        _default_grid_size(n_panels, fig_size),
+        ncols=n_panels,
+        sharex=True,
+        sharey=True,
+    )
     axes = np.atleast_1d(ax).ravel()
     if axes.size < n_panels:
         raise ValueError(f"Got {axes.size} axes for {n_panels} surfaces")
@@ -1700,7 +1682,7 @@ def plot_fes_2d(
             **contour_kwargs,
         )
         contours.append(mappable)
-        if label is not None and n_panels > 1:
+        if label is not None:
             axis.set_title(label)
 
     reference = fes_list[0]
@@ -1896,6 +1878,8 @@ def plot_fes_path(
         fes,
         fig=fig,
         ax=ax,
+        # Already prepared above: a second pass must change nothing.
+        source_unit=None,
         shift_min_to_zero=False,
         levels=levels,
         cmap=cmap,
@@ -2008,10 +1992,7 @@ def plot_fes_2d_overlay(
     label_list = _resolve_labels(labels, len(fes_list), template=label_template)
     colors = _resolve_colors(colors, len(fes_list))
 
-    if ax is None:
-        fig, ax = plt.subplots(figsize=fig_size, constrained_layout=True)
-    else:
-        fig = _figure_from_axes(fig, ax)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
 
     shared_levels = _shared_levels(fes_list, levels)
     for fes, color in zip(fes_list, colors):
@@ -2144,10 +2125,7 @@ def plot_fes_slices(
     if not linestyles:
         raise ValueError("linestyles must contain at least one style")
 
-    if ax is None:
-        fig, ax = plt.subplots(figsize=fig_size, constrained_layout=True)
-    else:
-        fig = _figure_from_axes(fig, ax)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
 
     reference = fes_list[0]
     for fes, color, label in zip(fes_list, colors, label_list):
@@ -2220,6 +2198,9 @@ def plot_fes(
     """
     prepare = {key: kwargs.pop(key) for key in _PREPARE_KWARGS if key in kwargs}
     fes_list = _as_fes_list(sources, **prepare)
+    # Prepared once, so the plotter must not shift them, or assume a unit for
+    # them, all over again with its own defaults.
+    kwargs.update(source_unit=None, shift_min_to_zero=False)
 
     if fes_list[0].ndim == 1:
         for key in _2D_ONLY_KWARGS:
@@ -2348,12 +2329,7 @@ def plot_plumed_colvar(
     if not plot_cols:
         raise ValueError(f"No variables to plot in {path}")
 
-    if axes is None:
-        fig, axes = plt.subplots(
-            len(plot_cols), 1, figsize=figsize, sharex=True, constrained_layout=True
-        )
-    else:
-        fig = _figure_from_axes(fig, axes)
+    fig, axes = _resolve_axes(fig, axes, figsize, nrows=len(plot_cols), sharex=True)
     axes = np.atleast_1d(axes).ravel()
     if axes.size < len(plot_cols):
         raise ValueError(f"Got {axes.size} axes for {len(plot_cols)} columns")
@@ -2436,10 +2412,7 @@ def plot_fes_convergence(
     elif len(times) != len(summaries):
         raise ValueError(f"Got {len(times)} times for {len(summaries)} surfaces.")
 
-    if ax is None:
-        fig, ax = plt.subplots(figsize=fig_size, constrained_layout=True)
-    else:
-        fig = _figure_from_axes(fig, ax)
+    fig, ax = _resolve_axes(fig, ax, fig_size)
 
     ax.plot(times, [s.forward_barrier for s in summaries], "o-", label="Barrier A→B")
     ax.plot(times, [s.delta_f for s in summaries], "s-", label="ΔF (B−A)")

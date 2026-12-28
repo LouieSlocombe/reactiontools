@@ -9,6 +9,8 @@ include CITATION.cff
 include CITATIONS.bib
 
 recursive-include build_tools *.yml *.md *.sh
+# setuptools picks up tests/test_*.py by itself, but not what they import.
+recursive-include tests *.py *.md *.xyz
 # build_tools/sources holds the PLUMED checkout conda_install.sh builds from.
 # It is gitignored, but MANIFEST.in reads the working tree, so without this an
 # sdist built on a machine that has run the installer carries 2000-odd files of

@@ -18,8 +18,8 @@ from reactiontools import (
 
 ts = optimise_ts(get_ts_image(images), calc, fmax=0.01)
 
-# A minimum has all-real frequencies; a saddle has exactly one imaginary mode,
-# which ASE reports as a complex number.
+# A saddle has exactly one imaginary mode, which ASE reports as a complex
+# number; a minimum has none.
 freqs = get_vibrations(ts, calc)
 assert sum(f.imag != 0 for f in freqs) == 1
 
@@ -28,13 +28,19 @@ forward, reverse = optimise_irc(ts, calc, dx=0.1)
 plot_irc(stitch_path(reverse, forward))
 ```
 
-These two use Sella, which is part of the package as `tools_sella`. Nothing
-extra has to be installed to run them.
+That count is right for a structure held in place, such as an adsorbate on a
+pinned slab. A free molecule also returns its six rigid motions (five if it is
+linear), because `get_vibrations` projects nothing out. They should be zero but
+come back as anything up to some tens of cm⁻¹, real or imaginary, so look at the
+values and leave them out of the count.
+
+`optimise_ts` and `optimise_irc` use Sella, which is part of the package as
+`tools_sella`. Nothing extra has to be installed to run them.
 
 `seed_minima_from_ts` answers the same question as `optimise_irc` without
 either: it rattles the saddle at random and relaxes what comes out, from enough
-directions to land in both of the basins either side of it. That costs a
-handful of geometry relaxations rather than hundreds of gradients, and does not
-need a tightly converged saddle -- but it follows no reaction coordinate, so
+directions to land in both of the basins either side of it. It costs ten geometry
+relaxations by default, which is no cheaper on a small system, but it does not
+need a tightly converged saddle. It also follows no reaction coordinate, so
 what it finds is where the structure rolled, not what the saddle connects.
 See [Building end states](end-states.md).

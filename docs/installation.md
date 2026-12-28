@@ -36,8 +36,8 @@ Install these only for the workflows that use them:
 | Run biased ASE dynamics with `plumed_calculator` | PLUMED Python bindings (`py-plumed`) and a loadable kernel | Use matching bindings and kernel; the Conda installer below builds both. OPES simulations need the `opes` module. |
 | Run ORCA electronic-structure calculations | ORCA quantum chemistry executable | Install ORCA separately and set `ORCA_PATH` to its executable, or pass `orca_path` to the calculator helper. |
 
-Building PLUMED input files and processing existing OPES output with the
-bundled scripts do not require a PLUMED installation.
+Building PLUMED input files, and processing existing OPES output with
+`run_opes_fes` and `run_opes_reweighting`, do not require a PLUMED installation.
 
 For ORCA setup, see the
 [build guide](https://github.com/LouieSlocombe/reactiontools/blob/main/build_tools/README.md#orca).

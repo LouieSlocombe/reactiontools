@@ -14,6 +14,7 @@ need it, and the former imports the latter -- putting the styling in
 import os
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -89,13 +90,92 @@ def ax_plot(
         fig.tight_layout()
 
 
+def _figure_from_axes(
+    fig: Figure | None,
+    axes: Axes | Sequence[Axes] | np.ndarray,
+) -> Figure:
+    """Resolve and validate the figure which owns supplied axes.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure or None
+        Figure the caller supplied alongside the axes, checked against them
+        when it is not ``None``.
+    axes : matplotlib.axes.Axes or sequence of matplotlib.axes.Axes
+        The axes to be drawn on, in any array shape.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The figure the axes belong to.
+
+    Raises
+    ------
+    ValueError
+        If the axes are spread over more than one figure, or *fig* is not the
+        figure that owns them.
+    """
+    axes = np.atleast_1d(axes).ravel()
+    owners = {axis.figure for axis in axes}
+    if len(owners) != 1:
+        raise ValueError("All supplied axes must belong to the same figure")
+    owner = owners.pop()
+    if fig is not None and fig is not owner:
+        raise ValueError("The supplied figure does not own the supplied axes")
+    return owner
+
+
+def _resolve_axes(
+    fig: Figure | None,
+    axes: Axes | Sequence[Axes] | np.ndarray | None,
+    fig_size: tuple[float, float],
+    nrows: int = 1,
+    ncols: int = 1,
+    **subplot_kwargs: Any,
+) -> tuple[Figure, Axes | np.ndarray]:
+    """Settle what to draw on from whatever the caller supplied.
+
+    Either argument on its own is enough: axes bring their figure with them,
+    and a figure on its own is drawn on rather than replaced.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure or None
+        Figure to draw on. A new one is made when neither argument is given.
+    axes : matplotlib.axes.Axes, sequence of Axes or None
+        Axes to draw on. ``None`` takes the current axes of *fig* for a single
+        panel, creating them if it has none, and a fresh grid for several.
+    fig_size : tuple of float
+        Size in inches of a figure made here. Ignored otherwise.
+    nrows, ncols : int, optional
+        Shape of the grid of axes to create.
+    **subplot_kwargs
+        Passed to ``Figure.subplots`` for a grid, such as ``sharex``.
+
+    Returns
+    -------
+    tuple
+        ``(fig, axes)``, the axes as supplied or as matplotlib returned them.
+
+    Raises
+    ------
+    ValueError
+        If the axes do not all belong to one figure, or not to *fig*.
+    """
+    if axes is not None:
+        return _figure_from_axes(fig, axes), axes
+    if fig is None:
+        fig = plt.figure(figsize=fig_size, constrained_layout=True)
+    if nrows * ncols == 1:
+        return fig, fig.gca()
+    return fig, fig.subplots(nrows, ncols, **subplot_kwargs)
+
+
 def _style_axes(
     fig: Figure,
     axes: Axes | Sequence[Axes] | np.ndarray,
     x_lab: str | None = None,
     y_lab: str | None = None,
-    xs: int = 14,
-    ys: int = 14,
 ) -> None:
     """Apply :func:`ax_plot` styling to one or more axes.
 
@@ -110,20 +190,16 @@ def _style_axes(
         Axes to style.
     x_lab, y_lab : str or None, optional
         Axis labels. ``None`` leaves the existing label untouched.
-    xs, ys : int, optional
-        Label font sizes.
     """
     axes = np.atleast_1d(axes).ravel()
     for i, ax in enumerate(axes):
-        ax_plot(fig, ax, x_lab, y_lab if i == 0 else None, xs=xs, ys=ys)
+        ax_plot(fig, ax, x_lab, y_lab if i == 0 else None)
 
 
 def _finalise(
     fig: Figure,
     filename: str | Path | None = None,
     show: bool = False,
-    dpi: int = 600,
-    formats: Sequence[str] = ("png", "pdf"),
 ) -> None:
     """Optionally save and/or display a figure.
 
@@ -133,20 +209,20 @@ def _finalise(
         Figure to save. Saving goes through the figure itself rather than
         ``pyplot``, so the correct figure is written when several are open.
     filename : str or None, optional
-        Output path. ``None`` writes nothing. A name carrying an extension is
-        written in that format only; a bare stem is written once per entry in
-        *formats*.
+        Output path. ``None`` writes nothing. A name carrying the extension of
+        a format matplotlib can write is written in that format only; anything
+        else is a bare stem, written as both PNG and PDF. That includes a stem
+        with a dot in it, such as ``fes_0.05eV``.
     show : bool, optional
         Call ``plt.show()`` afterwards.
-    dpi : int, optional
-        Resolution used for raster formats.
-    formats : sequence of str, optional
-        Extensions used when *filename* has none.
     """
     if filename:
-        stem, ext = os.path.splitext(str(filename))
-        extensions = [ext.lstrip(".")] if ext else list(formats)
-        for extension in extensions:
-            fig.savefig(f"{stem}.{extension}", dpi=dpi)
+        extension = os.path.splitext(str(filename))[1].lstrip(".").lower()
+        if extension in fig.canvas.get_supported_filetypes():
+            targets = [str(filename)]
+        else:
+            targets = [f"{filename}.png", f"{filename}.pdf"]
+        for target in targets:
+            fig.savefig(target, dpi=600)
     if show:
         plt.show()

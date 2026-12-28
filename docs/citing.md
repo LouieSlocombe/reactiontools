@@ -7,12 +7,13 @@ the codes it wraps you actually exercised — all in
 | Entry | Cite for | Used by |
 | --- | --- | --- |
 | `Slocombe_reactiontools` | `reactiontools` itself | always |
-| `larsen2017atomic` | [ASE](https://wiki.fysik.dtu.dk/ase/) | NEB, optimisation and I/O throughout |
+| `larsen2017atomic` | [ASE](https://docs.ase-lib.org/) | NEB, optimisation and I/O throughout |
 | `zhu2019geodesic` | [`geodesic-interpolate`](https://github.com/virtualzx-nad/geodesic-interpolate), which `tools_geodesic` is derived from | `geodesic_interpolate`, `prepare_neb(geo_int=True)`, `quick_guess_path`, `quick_guess_ts`, `seed_product_from_ts` |
 | `hermes2022sella` | [Sella](https://github.com/zadorlab/sella), which `tools_sella` is derived from | `optimise_ts`, `optimise_irc`, `sella_ts_search`, `Sella`, `IRC` |
 | `plumed2` | [PLUMED](https://www.plumed.org/) | `run_sum_hills`, `plumed_calculator` |
 | `laio2002escaping` | The metadynamics method | `plumed_metad_input` |
 | `barducci2008well` | Well-tempered metadynamics | `plumed_metad_input(biasfactor=...)` |
+| `invernizzi2020rethinking` | On-the-fly probability enhanced sampling (OPES) | `f_opes=True` in the `plumed_input_*` builders, `run_opes_fes`, `run_opes_reweighting` |
 | `jonsson1998nudged`, `henkelman2000improved`, `henkelman2000climbing` | The NEB method, the improved tangent and the climbing image | `prepare_neb`, `optimise_neb` |
 | `smidstrup2014improved` | IDPP interpolation | `prepare_neb(geo_int=False)` |
 | `nocedal2006numerical` | BFGS | every `optimise_*` that is not Sella |

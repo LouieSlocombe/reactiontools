@@ -38,6 +38,7 @@ from ase.data import covalent_radii
 from ase.neighborlist import NeighborList, natural_cutoffs
 from ase.optimize import BFGS
 
+from .tools_geodesic import _kabsch_rotation
 from .tools_reaction import (
     _cached_energy,
     _check_converged,
@@ -199,16 +200,10 @@ def kabsch_transform(
     mobile_centred = mobile - mobile_centre
     reference_centred = reference - reference_centre
 
-    covariance = (mobile_centred * fit_weights[:, None]).T @ reference_centred
-    left, _singular_values, right_transpose = np.linalg.svd(covariance)
-    rotation = left @ right_transpose
-
-    # Kabsch's unconstrained orthogonal fit may be a reflection. Negating one
-    # singular vector chooses the best proper rotation instead.
-    if np.linalg.det(rotation) < 0.0:
-        left[:, -1] *= -1.0
-        rotation = left @ right_transpose
-
+    # Weighting one side is enough: the fit only ever sees the covariance.
+    rotation = _kabsch_rotation(
+        reference_centred, mobile_centred * fit_weights[:, None]
+    )
     translation = reference_centre - mobile_centre @ rotation
     return rotation, translation
 
@@ -1926,6 +1921,7 @@ def seed_minima_from_ts(
     n_stalled = 0
     n_unconverged = 0
     n_failed = 0
+    n_started = 0
     last_failure: Exception | None = None
 
     for direction in range(n_directions):
@@ -1936,6 +1932,7 @@ def seed_minima_from_ts(
         for sign in signs:
             side = "plus" if sign > 0 else "minus"
             what = f"Rattle {direction} ({side}) relaxation"
+            n_started += 1
 
             image = ts.copy()
             # Whether the transition state converged says nothing about a
@@ -1972,8 +1969,9 @@ def seed_minima_from_ts(
                 n_failed += 1
                 landed.append(None)
                 warnings.warn(
-                    f"{what} failed with {type(exc).__name__}: {exc}. Carrying "
-                    f"on with the remaining {n_relaxations - 1} relaxations.",
+                    f"{what} failed with {type(exc).__name__}: {exc}. Skipping "
+                    f"it, with {n_relaxations - n_started} of {n_relaxations} "
+                    f"relaxations still to run.",
                     SeedWarning,
                     stacklevel=2,
                 )

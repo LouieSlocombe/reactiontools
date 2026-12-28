@@ -1,6 +1,6 @@
 # Running metadynamics
 
-The three stages of a metadynamics run, in order: pick the atoms, build the
+The stages of a metadynamics run, in order: pick the atoms, build the
 input, bias the dynamics with it, sum the hills.
 
 ```python

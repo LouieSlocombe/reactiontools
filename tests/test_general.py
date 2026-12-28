@@ -1,6 +1,7 @@
 """Package-level tests: the public surface and the layering beneath it."""
 
 import ast
+import importlib
 import inspect
 from pathlib import Path
 
@@ -135,6 +136,25 @@ def test_version_is_a_string() -> None:
     assert reactiontools.__version__.count(".") == 2
 
 
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("CITATION.cff", "\nversion: {}\n"),
+        ("CITATIONS.bib", "\n  version = {{{}}},\n"),
+        ("CHANGELOG.md", "\n## [{}] \u2014 "),
+    ],
+)
+def test_release_metadata_matches_the_version(filename: str, expected: str) -> None:
+    """Bumping ``__version__`` has to bring the changelog and citations along.
+
+    1.1.0 went out with its changes still filed under Unreleased and the
+    citation files naming 1.0.0; nothing else in CI compares them.
+    """
+    text = (_PACKAGE.parent / filename).read_text(encoding="utf-8")
+
+    assert expected.format(reactiontools.__version__) in text
+
+
 def test_all_names_are_importable() -> None:
     """Everything advertised in __all__ must actually be re-exported."""
     missing = [
@@ -146,6 +166,28 @@ def test_all_names_are_importable() -> None:
 def test_all_names_are_unique() -> None:
     """Duplicate exports are easy to introduce in the grouped API list."""
     assert len(reactiontools.__all__) == len(set(reactiontools.__all__))
+
+
+@pytest.mark.parametrize(
+    "module",
+    sorted(p.stem for p in Path(reactiontools.__file__).parent.glob("tools_*.py")),
+)
+def test_every_public_name_reaches_the_top_level(module: str) -> None:
+    """What a module offers is what ``from reactiontools import`` can reach."""
+    namespace = importlib.import_module(f"reactiontools.{module}")
+    public = getattr(namespace, "__all__", None)
+    if public is None:
+        public = [
+            name
+            for name, value in vars(namespace).items()
+            if not name.startswith("_")
+            and getattr(value, "__module__", None) == namespace.__name__
+        ]
+
+    assert public
+    assert set(public) <= set(reactiontools.__all__)
+    for name in public:
+        assert getattr(reactiontools, name) is getattr(namespace, name)
 
 
 def test_public_api_is_complete() -> None:
@@ -278,19 +320,17 @@ def test_every_public_name_is_documented() -> None:
     assert not missing
 
 
-def test_quick_guess_path_returns_the_requested_images(water: Atoms) -> None:
-    product = water.copy()
-    product.positions[1] += [0.4, 0.0, 0.0]
-
-    path = reactiontools.quick_guess_path(water, product, n_images=7)
+def test_quick_guess_path_returns_the_requested_images(
+    endpoints: tuple[Atoms, Atoms],
+) -> None:
+    path = reactiontools.quick_guess_path(*endpoints, n_images=7)
 
     assert len(path) == 7
 
 
-def test_quick_guess_ts_returns_a_midpoint_structure(water: Atoms) -> None:
-    product = water.copy()
-    product.positions[1] += [0.4, 0.0, 0.0]
+def test_quick_guess_ts_returns_a_midpoint_structure(
+    endpoints: tuple[Atoms, Atoms],
+) -> None:
+    ts = reactiontools.quick_guess_ts(*endpoints, n_images=7)
 
-    ts = reactiontools.quick_guess_ts(water, product, n_images=7)
-
-    assert len(ts) == len(water)
+    assert len(ts) == len(endpoints[0])

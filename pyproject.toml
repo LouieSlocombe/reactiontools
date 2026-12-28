@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -67,15 +67,8 @@ dev = [
   "ruff>=0.1.0",
 ]
 
-# Mirrors the Sphinx half of docs/requirements.txt, which is what ReadTheDocs
-# installs; keep the two in step.
-docs = [
-  "sphinx>=8.1",
-  "furo",
-  "myst-parser>=4.0",
-  "sphinx-copybutton",
-  "sphinx-design",
-]
+# The documentation builds from docs/requirements.txt, not from an extra: it
+# imports the package from the checkout, without installing it.
 
 [project.urls]
 Homepage = "https://github.com/LouieSlocombe/reactiontools"
@@ -110,8 +103,9 @@ filterwarnings = [
 [tool.coverage.run]
 branch = true
 source = ["reactiontools"]
-# Bundled upstream OPES command-line programs are smoke-tested as subprocesses;
-# they are not maintained as importable reactiontools library modules.
+# Bundled upstream OPES command-line programs, not importable library modules.
+# tests/test_opes.py runs the two the package wraps as subprocesses, which
+# coverage does not follow; State_from_Kernels.py has no wrapper and no test.
 # tools_sella.py is vendored upstream Sella. tests/test_sella.py exercises it,
 # but holding 9000 lines of someone else's code to this package's coverage bar
 # would only measure how much of Sella these workflows happen to touch.
@@ -131,7 +125,11 @@ skip_covered = true
 target-version = "py312"
 # Bundled upstream PLUMED scripts, retained with their original style so that
 # they stay easy to diff against the project they came from.
-extend-exclude = ["reactiontools/opes/*.py"]
+extend-exclude = [
+  "reactiontools/opes/FES_from_Reweighting.py",
+  "reactiontools/opes/FES_from_State.py",
+  "reactiontools/opes/State_from_Kernels.py",
+]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]

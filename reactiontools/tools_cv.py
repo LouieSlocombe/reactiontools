@@ -54,9 +54,10 @@ Note that this is the opposite default to
 are not interchangeable: a script moved between them without changing ``units``
 is wrong by a factor of ten in every length.
 
-Lengths that come from the geometry are converted for you. Lengths you supply
-yourself -- ``wall`` in :func:`plumed_input_neb_path` -- are in whichever unit
-you asked for, and nothing checks that.
+Lengths that come from the geometry are converted for you, and so is every
+default: a height or a spring constant you leave alone is the same physical
+strength either way. Values you supply yourself are taken in whichever unit you
+asked for, and nothing checks that.
 """
 
 from collections.abc import Iterable, Sequence
@@ -64,10 +65,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from ase import Atoms
+from ase.geometry import find_mic
 from ase.io import read
 
 from .tools_plumed import PLUMED_ASE_UNITS, _opes_fes_command, _sum_hills_command
-from .tools_units import as_kelvin, thermal_energy
+from .tools_units import as_kelvin, convert_energy, thermal_energy
 
 __all__ = [
     "as_positions",
@@ -93,10 +96,31 @@ _LENGTH_SCALE = {"plumed": 0.1, "ase": 1.0}
 #: Energy unit each choice implies, for the ``--kt`` of the reconstruction.
 _ENERGY_UNIT = {"plumed": "kJ/mol", "ase": "eV"}
 
-#: Default Gaussian height, in the energy unit each choice implies. These are
-#: the same deposit: 15 kJ/mol is 0.155 eV. A kJ/mol default carried unchanged
-#: into an eV script would be a Gaussian 96.5 times too tall.
-_DEFAULT_HEIGHT = {"plumed": 15.0, "ase": 0.155}
+#: Defaults that carry a unit, in PLUMED's own nanometres and kJ/mol, which is
+#: how the scripts have always quoted them. :func:`_default` re-expresses each
+#: in the script's units: a kJ/mol height or spring constant written unchanged
+#: into an eV script would be 96.5 times too strong.
+_HEIGHT = 15.0
+_PULL_KAPPA = 2000.0
+_WALL_KAPPA = 500.0
+_PATH_WALL = 0.1
+_PATH_LAMBDA = 250.0
+
+
+def _load(source: Any) -> Any:
+    """Read *source* if it is a path, and hand it back unchanged if not.
+
+    Parameters
+    ----------
+    source : ase.Atoms or openmm.app.Modeller or array_like or str or path-like
+        The geometry, or somewhere to read one from.
+
+    Returns
+    -------
+    object
+        The geometry itself.
+    """
+    return read(source) if isinstance(source, (str, Path)) else source
 
 
 def as_positions(source: Any) -> np.ndarray:
@@ -124,9 +148,7 @@ def as_positions(source: Any) -> np.ndarray:
     ValueError
         If the coordinates are not ``(n_atoms, 3)``.
     """
-    if isinstance(source, (str, Path)):
-        source = read(source)
-
+    source = _load(source)
     positions = getattr(source, "positions", source)
 
     # Only reachable when OpenMM built this object, so a caller who never
@@ -171,24 +193,6 @@ def _check_units(units: str) -> float:
     return _LENGTH_SCALE[units]
 
 
-def _geometry(source: Any, units: str) -> np.ndarray:
-    """Coordinates in the script's own length unit.
-
-    Parameters
-    ----------
-    source : ase.Atoms or openmm.app.Modeller or array_like or str
-        The geometry.
-    units : str
-        ``'plumed'`` or ``'ase'``.
-
-    Returns
-    -------
-    numpy.ndarray
-        Coordinates of shape ``(n_atoms, 3)``, scaled out of angstrom.
-    """
-    return as_positions(source) * _check_units(units)
-
-
 def plumed_units_header(units: str) -> str:
     """The UNITS line the script needs, if any.
 
@@ -206,23 +210,45 @@ def plumed_units_header(units: str) -> str:
     return f"{PLUMED_ASE_UNITS}\n" if units == "ase" else ""
 
 
-def _default_height(height: float | None, units: str) -> float:
-    """The Gaussian height to deposit, defaulted in the script's energy unit.
+def _default(
+    value: float | None,
+    default: float,
+    units: str,
+    *,
+    energy: int = 0,
+    length: int = 0,
+) -> float:
+    """Take the value given, or a default re-expressed in the script's units.
 
     Parameters
     ----------
-    height : float or None
-        The height asked for, or None to take the default for *units*.
+    value : float or None
+        What the caller asked for, already in the script's units, or None to
+        take *default*.
+    default : float
+        The default in kJ/mol and nanometres.
     units : str
         ``'plumed'`` or ``'ase'``.
+    energy, length : int, optional
+        The powers the quantity carries of each unit: a Gaussian height is
+        ``energy=1``, and the spring constant of a wall on a distance
+        ``energy=1, length=-2``.
 
     Returns
     -------
     float
-        *height* if it was given, else 15 kJ/mol expressed in the right unit.
+        *value* if it was given, else *default* converted, to three
+        significant figures. ``units='plumed'`` leaves it exactly as it is.
     """
-    _check_units(units)
-    return _DEFAULT_HEIGHT[units] if height is None else height
+    per_angstrom = _check_units(units)
+    if value is not None:
+        return value
+    if units == "plumed":
+        return default
+    unit = convert_energy(1.0, source="kJ/mol", target=_ENERGY_UNIT[units])
+    # _LENGTH_SCALE is per angstrom, so the ratio is script units per nanometre
+    per_nm = per_angstrom / _LENGTH_SCALE["plumed"]
+    return float(f"{default * unit**energy * per_nm**length:.3g}")
 
 
 def plumed_one_based(indices: Iterable[int]) -> list[int]:
@@ -248,47 +274,40 @@ def plumed_one_based(indices: Iterable[int]) -> list[int]:
     return [int(index) + 1 for index in indices]
 
 
-def _distance(positions: np.ndarray, i: int, j: int) -> float:
-    """Distance between two atoms, in whatever unit *positions* is in.
-
-    Parameters
-    ----------
-    positions : numpy.ndarray
-        Coordinates of shape ``(n_atoms, 3)``.
-    i, j : int
-        0-based atom indices.
-
-    Returns
-    -------
-    float
-        The distance.
-    """
-    return float(np.linalg.norm(positions[i] - positions[j]))
-
-
 def _pt_distances(
-    positions: np.ndarray,
-    idx: Sequence[int],
+    geometry: Any, idx: Sequence[int], units: str
 ) -> tuple[float, float, float]:
     """The three distances that size a proton-transfer CV.
 
+    An :class:`ase.Atoms` that is periodic is measured to the nearest image,
+    as PLUMED measures it. A hydrogen bond reaching across a cell boundary
+    would otherwise size its walls from the length of the cell.
+
     Parameters
     ----------
-    positions : numpy.ndarray
-        Coordinates of shape ``(n_atoms, 3)``.
+    geometry : ase.Atoms or openmm.app.Modeller or array_like
+        The geometry, already read from file if it was one.
     idx : sequence of int
         Three 0-based indices, ordered donor, hydrogen, acceptor.
+    units : str
+        ``'plumed'`` or ``'ase'``.
 
     Returns
     -------
     r_dh, r_ah, r_da : float
-        Donor-hydrogen, acceptor-hydrogen and donor-acceptor distances.
+        Donor-hydrogen, acceptor-hydrogen and donor-acceptor distances, in the
+        script's length unit.
     """
-    return (
-        _distance(positions, idx[0], idx[1]),
-        _distance(positions, idx[2], idx[1]),
-        _distance(positions, idx[0], idx[2]),
-    )
+    scale = _check_units(units)
+    donor, hydrogen, acceptor = as_positions(geometry)[list(idx)]
+    vectors = np.array([donor - hydrogen, acceptor - hydrogen, donor - acceptor])
+    if isinstance(geometry, Atoms) and geometry.pbc.any():
+        # A PDB of something that is not a crystal carries a 1 A placeholder
+        # cell, which ASE reads as periodic; no image of that means anything.
+        if geometry.cell.lengths()[geometry.pbc].min() > 1.0:
+            vectors, _ = find_mic(vectors, geometry.cell, geometry.pbc)
+    r_dh, r_ah, r_da = np.linalg.norm(vectors, axis=1) * scale
+    return float(r_dh), float(r_ah), float(r_da)
 
 
 def _size_r0(r_dh: float, r_ah: float, r_0: float) -> float:
@@ -498,7 +517,8 @@ def _pt_cv_block(
     r_0: float,
     wall: float,
     angle_lim: float,
-    kappa: float,
+    kappa: float | None,
+    units: str,
     suffix: str = "",
     pad: int = 12,
 ) -> tuple[str, str]:
@@ -521,8 +541,10 @@ def _pt_cv_block(
         Where the donor-acceptor upper wall goes.
     angle_lim : float
         Where the donor-hydrogen-acceptor lower wall goes, in radians.
-    kappa : float
-        Spring constant of both walls.
+    kappa : float or None
+        Spring constant written on both walls, or None for the default.
+    units : str
+        ``'plumed'`` or ``'ase'``, the units that default is wanted in.
     suffix : str, optional
         Appended to every label, to tell two transfers apart. Empty, the
         default, gives the single-transfer names.
@@ -557,12 +579,16 @@ def _pt_cv_block(
             line(cv, f"COMBINE ARG={c_d},{c_a} COEFFICIENTS=1,-1 PERIODIC=NO"),
         ]
     )
+    # One is a spring on a length and the other on an angle, so the default
+    # that is one number in PLUMED's units is two different ones in ASE's.
+    dist_kappa = _default(kappa, _WALL_KAPPA, units, energy=1, length=-2)
+    ang_kappa = _default(kappa, _WALL_KAPPA, units, energy=1)
     wall_lines = "\n".join(
         [
             line(dist, f"DISTANCE ATOMS={idx[2]},{idx[0]}"),
-            line(u_wall, f"UPPER_WALLS ARG={dist} AT={wall} KAPPA={kappa}"),
+            line(u_wall, f"UPPER_WALLS ARG={dist} AT={wall} KAPPA={dist_kappa}"),
             line(ang, f"ANGLE ATOMS={idx[2]},{idx[1]},{idx[0]}"),
-            line(a_wall, f"LOWER_WALLS ARG={ang} AT={angle_lim} KAPPA={kappa}"),
+            line(a_wall, f"LOWER_WALLS ARG={ang} AT={angle_lim} KAPPA={ang_kappa}"),
         ]
     )
     return cv_lines, wall_lines
@@ -574,7 +600,7 @@ def plumed_input_steered(
     cv_stop: float,
     steps: int,
     cv_name: str = "cv",
-    kappa: float = 2000.0,
+    kappa: float | None = None,
     stride: int = 100,
     steps_equil: int = 0,
     steps_relax: int = 0,
@@ -611,10 +637,13 @@ def plumed_input_steered(
         Label of the CV defined in *cv_block*. Must be a plain label rather
         than a component such as ``path.sss``, because it is used to name the
         restraint's output components. Default is ``'cv'``.
-    kappa : float, optional
-        Spring constant of the moving restraint in kJ/mol per CV unit squared.
-        Default is 2000.0. Too soft and the system lags behind the restraint,
-        too stiff and the pulling heats it.
+    kappa : float or None, optional
+        Spring constant of the moving restraint, in the script's energy unit
+        per CV unit squared. None, the default, is 2000 kJ/mol -- written as
+        2000.0 for ``units='plumed'`` and as its equivalent 20.7 for
+        ``units='ase'``. That suits a CV that is a pure number; one with a
+        length in it wants its own. Too soft and the system lags behind the
+        restraint, too stiff and the pulling heats it.
     stride : int, optional
         How often the CV is written to *colvar_file*, in steps. Default is 100.
         Match this to the reporter interval of the MD run so that every
@@ -642,6 +671,8 @@ def plumed_input_steered(
         ``steps_equil + steps + steps_relax``. Pass this to the MD run so the
         simulation does not stop mid-pull.
     """
+    kappa = _default(kappa, _PULL_KAPPA, units, energy=1)
+
     # Each milestone is a (step, restraint centre) pair; PLUMED interpolates
     # the centre linearly in between them.
     milestones = [(0, cv_start)]
@@ -678,14 +709,14 @@ def plumed_input_steered_pt(
     r_0: float = 1.1,
     wall: float = 1.5,
     angle_lim: float = 130.0,
-    kappa: float = 2000.0,
+    kappa: float | None = None,
     stride: int = 100,
     cv_start: float | None = None,
     cv_stop: float | None = None,
     steps_equil: int = 0,
     steps_relax: int = 0,
     colvar_file: str = "COLVAR_SMD",
-    wall_kappa: float = 500.0,
+    wall_kappa: float | None = None,
     units: str = "plumed",
 ) -> tuple[str, int]:
     """Build a steered MD input that pulls a proton across a hydrogen bond.
@@ -716,8 +747,9 @@ def plumed_input_steered_pt(
     angle_lim : float, optional
         Lower wall on the donor-hydrogen-acceptor angle, in degrees.
         Default is 130.0.
-    kappa : float, optional
-        Spring constant of the moving restraint. Default is 2000.0.
+    kappa : float or None, optional
+        Spring constant of the moving restraint, in the script's energy unit.
+        None, the default, is 2000 kJ/mol; see :func:`plumed_input_steered`.
     stride : int, optional
         How often the CV is written, in steps. Default is 100.
     cv_start, cv_stop : float or None, optional
@@ -727,8 +759,12 @@ def plumed_input_steered_pt(
         Steps held at the start and end values. Default is 0.
     colvar_file : str, optional
         File the CV is written to. Default is ``'COLVAR_SMD'``.
-    wall_kappa : float, optional
-        Spring constant of the distance and angle walls. Default is 500.0.
+    wall_kappa : float or None, optional
+        Spring constant written on both the distance and the angle walls, in
+        the script's units. None, the default, gives both the stiffness that
+        500 has in PLUMED's own units: 500.0 on each for ``units='plumed'``,
+        and for ``units='ase'`` 0.0518 eV/A^2 on the distance and 5.18
+        eV/rad^2 on the angle.
     units : str, optional
         ``'plumed'`` (the default) for nanometres and kJ/mol, or ``'ase'`` for
         angstrom and eV. See the module docstring.
@@ -740,8 +776,7 @@ def plumed_input_steered_pt(
     n_steps : int
         Total number of MD steps the pulling schedule covers.
     """
-    positions = _geometry(geometry, units)
-    r_dh, r_ah, r_da = _pt_distances(positions, idx)
+    r_dh, r_ah, r_da = _pt_distances(_load(geometry), idx, units)
     r_0 = _size_r0(r_dh, r_ah, r_0)
 
     if cv_start is None:
@@ -759,6 +794,7 @@ def plumed_input_steered_pt(
         _wall_value(r_da, wall),
         plumed_angle_radians(angle_lim),
         wall_kappa,
+        units,
     )
 
     return plumed_input_steered(
@@ -791,7 +827,7 @@ def plumed_input_1pt(
     grid_min: float | None = -1.1,
     grid_max: float | None = 1.1,
     grid_bin: int = 200,
-    kappa: float = 500.0,
+    kappa: float | None = None,
     f_opes: bool = False,
     units: str = "plumed",
 ) -> tuple[str, str]:
@@ -840,8 +876,12 @@ def plumed_input_1pt(
         Bounds of the bias/FES grid. Default is -1.1 and 1.1.
     grid_bin : int, optional
         Number of grid bins. Default is 200.
-    kappa : float, optional
-        Spring constant of the distance and angle walls. Default is 500.0.
+    kappa : float or None, optional
+        Spring constant written on both the distance and the angle walls, in
+        the script's units. None, the default, gives both the stiffness that
+        500 has in PLUMED's own units: 500.0 on each for ``units='plumed'``,
+        and for ``units='ase'`` 0.0518 eV/A^2 on the distance and 5.18
+        eV/rad^2 on the angle.
     f_opes : bool, optional
         If True, bias with ``OPES_METAD`` instead of well-tempered
         ``METAD``. Default is False.
@@ -858,8 +898,7 @@ def plumed_input_1pt(
         bias written by *plumed_input*: ``plumed sum_hills``, or the bundled
         OPES ``FES_from_State.py`` when *f_opes* is True.
     """
-    positions = _geometry(geometry, units)
-    r_dh, r_ah, r_da = _pt_distances(positions, idx)
+    r_dh, r_ah, r_da = _pt_distances(_load(geometry), idx, units)
 
     cv_lines, wall_lines = _pt_cv_block(
         plumed_one_based(idx),
@@ -867,9 +906,10 @@ def plumed_input_1pt(
         _wall_value(r_da, wall),
         plumed_angle_radians(angle_lim),
         kappa,
+        units,
     )
 
-    height = _default_height(height, units)
+    height = _default(height, _HEIGHT, units, energy=1)
     kelvin, kt = plumed_temperature_pair(temperature, units)
     metad_line, fes_command = plumed_bias_and_fes(
         f_opes,
@@ -906,7 +946,7 @@ def _two_pt_body(
     r_0: float,
     wall: float,
     angle_lim: float,
-    kappa: float,
+    kappa: float | None,
     units: str,
 ) -> str:
     """The CV and wall blocks shared by the two double-transfer builders.
@@ -921,8 +961,8 @@ def _two_pt_body(
         Multipliers sizing the switching functions and the walls.
     angle_lim : float
         Lower wall on each donor-hydrogen-acceptor angle, in degrees.
-    kappa : float
-        Spring constant of the walls.
+    kappa : float or None
+        Spring constant of the walls, or None for the default.
     units : str
         ``'plumed'`` or ``'ase'``.
 
@@ -931,9 +971,9 @@ def _two_pt_body(
     str
         The two labelled transfer blocks, walls included.
     """
-    positions = _geometry(geometry, units)
-    r1_dh, r1_ah, r1_da = _pt_distances(positions, idx1)
-    r2_dh, r2_ah, r2_da = _pt_distances(positions, idx2)
+    geometry = _load(geometry)
+    r1_dh, r1_ah, r1_da = _pt_distances(geometry, idx1, units)
+    r2_dh, r2_ah, r2_da = _pt_distances(geometry, idx2, units)
 
     # One wall value for both pairs, taken from whichever is further apart, so
     # neither hydrogen bond is squeezed by the other's geometry.
@@ -950,6 +990,7 @@ def _two_pt_body(
             at,
             angle,
             kappa,
+            units,
             suffix=str(n),
         )
         blocks.append(f"# Proton transfer {n}\n{cv_lines}\n\n# Limits\n{wall_lines}")
@@ -971,7 +1012,7 @@ def plumed_input_2pt_1d(
     grid_min: float | None = -1.1,
     grid_max: float | None = 1.1,
     grid_bin: int = 200,
-    kappa: float = 500.0,
+    kappa: float | None = None,
     f_opes: bool = False,
     units: str = "plumed",
 ) -> tuple[str, str]:
@@ -1020,8 +1061,12 @@ def plumed_input_2pt_1d(
         Bounds of the bias/FES grid. Default is -1.1 and 1.1.
     grid_bin : int, optional
         Number of grid bins. Default is 200.
-    kappa : float, optional
-        Spring constant of the distance and angle walls. Default is 500.0.
+    kappa : float or None, optional
+        Spring constant written on both the distance and the angle walls, in
+        the script's units. None, the default, gives both the stiffness that
+        500 has in PLUMED's own units: 500.0 on each for ``units='plumed'``,
+        and for ``units='ase'`` 0.0518 eV/A^2 on the distance and 5.18
+        eV/rad^2 on the angle.
     f_opes : bool, optional
         If True, bias with ``OPES_METAD`` instead of well-tempered
         ``METAD``. Default is False.
@@ -1039,7 +1084,7 @@ def plumed_input_2pt_1d(
     """
     body = _two_pt_body(geometry, idx1, idx2, r_0, wall, angle_lim, kappa, units)
 
-    height = _default_height(height, units)
+    height = _default(height, _HEIGHT, units, energy=1)
     kelvin, kt = plumed_temperature_pair(temperature, units)
     metad_line, fes_command = plumed_bias_and_fes(
         f_opes,
@@ -1083,7 +1128,7 @@ def plumed_input_2pt_2d(
     grid_min: float = -1.1,
     grid_max: float = 1.1,
     grid_bin: int = 200,
-    kappa: float = 500.0,
+    kappa: float | None = None,
     f_opes: bool = False,
     units: str = "plumed",
 ) -> tuple[str, str]:
@@ -1135,8 +1180,12 @@ def plumed_input_2pt_2d(
         and 1.1.
     grid_bin : int, optional
         Number of grid bins per axis. Default is 200.
-    kappa : float, optional
-        Spring constant of the distance and angle walls. Default is 500.0.
+    kappa : float or None, optional
+        Spring constant written on both the distance and the angle walls, in
+        the script's units. None, the default, gives both the stiffness that
+        500 has in PLUMED's own units: 500.0 on each for ``units='plumed'``,
+        and for ``units='ase'`` 0.0518 eV/A^2 on the distance and 5.18
+        eV/rad^2 on the angle.
     f_opes : bool, optional
         If True, bias with ``OPES_METAD`` instead of well-tempered
         ``METAD``. Default is False.
@@ -1154,7 +1203,7 @@ def plumed_input_2pt_2d(
     """
     body = _two_pt_body(geometry, idx1, idx2, r_0, wall, angle_lim, kappa, units)
 
-    height = _default_height(height, units)
+    height = _default(height, _HEIGHT, units, energy=1)
     kelvin, kt = plumed_temperature_pair(temperature, units)
     metad_line, fes_command = plumed_bias_and_fes(
         f_opes,
@@ -1182,7 +1231,7 @@ PRINT       ARG=cv_diff1,cv_diff2,metad.bias STRIDE={pace} FILE=COLVAR
 
 def plumed_input_neb_path(
     temperature: Any,
-    wall: float = 0.1,
+    wall: float | None = None,
     pace: int = 500,
     height: float | None = None,
     sigma: float = 0.1,
@@ -1190,8 +1239,8 @@ def plumed_input_neb_path(
     grid_min: float | None = 0.0,
     grid_max: float | None = 26.0,
     grid_bin: int = 500,
-    kappa: float = 500.0,
-    lambda_val: float = 250.0,
+    kappa: float | None = None,
+    lambda_val: float | None = None,
     neigh_size: int = 8,
     f_opes: bool = False,
     units: str = "plumed",
@@ -1215,9 +1264,10 @@ def plumed_input_neb_path(
     ----------
     temperature : float or openmm.unit.Quantity
         Simulation temperature in kelvin.
-    wall : float, optional
+    wall : float or None, optional
         Upper wall on ``path.zzz``, the distance off the path, as an absolute
-        squared length. Default is 0.1.
+        squared length in the script's units. None, the default, is 0.1 nm^2
+        -- written as 0.1 for ``units='plumed'`` and 10.0 for ``units='ase'``.
     pace : int, optional
         ``PACE`` of the metadynamics bias, in steps. Default is 500.
     height : float, optional
@@ -1236,13 +1286,16 @@ def plumed_input_neb_path(
         index. Default is 0.0 and 26.0.
     grid_bin : int, optional
         Number of grid bins. Default is 500.
-    kappa : float, optional
-        Spring constant of the ``path.zzz`` wall. Default is 500.0.
-    lambda_val : float, optional
+    kappa : float or None, optional
+        Spring constant of the ``path.zzz`` wall, in the script's units. None,
+        the default, is 500 kJ/mol/nm^4 -- a squared length, squared again --
+        which for ``units='ase'`` is 0.000518 eV/A^4.
+    lambda_val : float or None, optional
         ``LAMBDA`` parameter of ``PATHMSD``, controlling how sharply
         ``path.sss`` distinguishes neighbouring frames; see
         :func:`~reactiontools.tools_path.estimate_path_lambda`, which
-        recommends one for a given path. Default is 250.0.
+        recommends one for a given path. None, the default, is 250 nm^-2,
+        which for ``units='ase'`` is 2.5 A^-2.
     neigh_size : int, optional
         ``NEIGH_SIZE`` of ``PATHMSD``, the number of reference frames
         considered when computing the path distance. Default is 8.
@@ -1251,8 +1304,8 @@ def plumed_input_neb_path(
         ``METAD``. Default is False.
     units : str, optional
         ``'plumed'`` (the default) for nanometres and kJ/mol, or ``'ase'`` for
-        angstrom and eV. See the module docstring, and note that ``LAMBDA``
-        and *wall* both scale with the choice.
+        angstrom and eV. See the module docstring, and note that *wall*,
+        *kappa* and *lambda_val* are all taken in whichever is chosen.
 
     Returns
     -------
@@ -1262,7 +1315,10 @@ def plumed_input_neb_path(
         Shell command that reconstructs the free-energy surface from the
         bias written by *plumed_input*.
     """
-    height = _default_height(height, units)
+    height = _default(height, _HEIGHT, units, energy=1)
+    wall = _default(wall, _PATH_WALL, units, length=2)
+    kappa = _default(kappa, _WALL_KAPPA, units, energy=1, length=-4)
+    lambda_val = _default(lambda_val, _PATH_LAMBDA, units, length=-2)
     kelvin, kt = plumed_temperature_pair(temperature, units)
     metad_line, fes_command = plumed_bias_and_fes(
         f_opes,

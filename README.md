@@ -5,10 +5,12 @@
 [![Documentation Status](https://readthedocs.org/projects/reactiontools/badge/?version=latest)](https://reactiontools.readthedocs.io/en/latest/)
 [![License: MIT AND LGPL-3.0-or-later](https://img.shields.io/badge/license-MIT%20AND%20LGPL--3.0--or--later-blue)](LICENSE)
 
+<!-- introduction -->
+
 A centralised set of tools for looking at transition state (TS) and nudged
 elastic band (NEB) calculations.
 
-`reactiontools` wraps the parts of an [ASE](https://wiki.fysik.dtu.dk/ase/)
+`reactiontools` wraps the parts of an [ASE](https://docs.ase-lib.org/)
 reaction-path workflow that get rewritten in every project: interpolating a
 band, relaxing the endpoints, pulling the TS image out and refining it to a
 true saddle point, following the IRC away from it, driving PLUMED, and
@@ -24,6 +26,8 @@ package for exactly that.
 
 It is calculator-agnostic — anything that behaves like an ASE calculator works,
 from EMT to a machine-learned potential to a DFT code.
+
+<!-- end introduction -->
 
 ## Installation
 
@@ -52,6 +56,8 @@ for source installs and optional dependencies, or the
 [build guide](build_tools/README.md) for Conda and Sol setup.
 
 ## Quickstart
+
+<!-- quickstart -->
 
 Relax two endpoints, run a climbing-image NEB between them, and plot the
 barrier. This example is a gold adatom hopping between hollow sites on an
@@ -106,6 +112,8 @@ TS image:        3 of 6
 
 `plot_neb` writes `neb.png` and `neb.pdf`, with energies referenced to the
 lowest image and reported in meV.
+
+<!-- end quickstart -->
 
 ## Documentation
 

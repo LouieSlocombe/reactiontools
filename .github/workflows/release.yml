@@ -46,11 +46,18 @@ jobs:
       - name: Build the sdist and wheel
         run: pipx run build
 
-      # --strict fails on a README that PyPI would refuse to render. It also
-      # rejects any direct URL requirement, which is what keeps a git dependency
-      # from reaching the upload and failing there instead.
+      # --strict fails on a README that PyPI would refuse to render.
       - name: Check the metadata
         run: pipx run twine check --strict dist/*
+
+      # PyPI refuses these too, but only at the upload, and twine check does not
+      # look for them.
+      - name: Check no requirement is a direct URL
+        run: |
+          if unzip -p dist/*.whl '*.dist-info/METADATA' | grep -E '^Requires-Dist: [^;]*@'; then
+            echo "PyPI does not accept direct URL requirements" >&2
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

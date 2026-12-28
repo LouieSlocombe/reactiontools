@@ -18,8 +18,10 @@ from typing import Any, NoReturn
 import numpy as np
 import pytest
 from ase import Atoms
+from ase.calculators.calculator import Calculator
 from ase.calculators.orca import OrcaTemplate
 from ase.io import read, write
+from ase.io.orca import write_orca
 
 from reactiontools import (
     CHEAP_METHODS,
@@ -294,6 +296,16 @@ class TestPresets:
         calc = orca_calc_preset(orca_path=fake_orca, **orca_preset_xtb)
 
         assert calc.parameters["orcasimpleinput"].split() == ["XTB2", "EnGrad"]
+
+    def test_extra_blocks_start_on_their_own_line(self, fake_orca: Path) -> None:
+        # "%pal nprocs 4 end%scf ... end" is one unknown word to ORCA.
+        calc = orca_calc_preset(
+            orca_path=fake_orca, n_procs=4, blocks_extra="%scf MaxIter 300 end"
+        )
+        assert calc.parameters["orcablocks"].splitlines() == [
+            "%pal nprocs 4 end",
+            "%scf MaxIter 300 end",
+        ]
 
     def test_mp2_gold_uses_the_dlpno_approximation_and_an_aux_basis(
         self, fake_orca: Path
@@ -684,6 +696,8 @@ class TestOrcaCalculator:
 
         assert {"OptTS", "NumFreq"} <= set(simple.split())
         assert "Calc_Hess true" in blocks
+        # wB97M-V has no analytic Hessian, and ORCA stops rather than fall back
+        assert "NumHess true" in blocks
         assert "Hybrid_Hess {0 2 5} end" in blocks
         assert "Recalc_Hess 10" in blocks
         assert "TS_Mode {M 1} end" in blocks
@@ -701,7 +715,17 @@ class TestOrcaCalculator:
         )
 
         assert 'InHessName "start.hess"' in blocks
-        assert "Calc_Hess" not in blocks
+        assert "Calc_Hess" not in blocks and "NumHess" not in blocks
+
+    @pytest.mark.parametrize("task", ["opt", "optts"])
+    def test_a_recalculated_hessian_is_numerical_too(
+        self, fake_orca: Path, task: str
+    ) -> None:
+        _, blocks = mechanism_input(
+            fake_orca, task=task, inhess_file="start.hess", recalc_hess=5
+        )
+
+        assert "Recalc_Hess 5 NumHess true" in blocks
 
     def test_neb_and_irc_requirements_are_encoded(self, fake_orca: Path) -> None:
         with pytest.raises(ValueError, match="neb_product"):
@@ -725,6 +749,10 @@ class TestOrcaCalculator:
         assert "NImages 12" in neb_blocks
         assert "%irc MaxIter 90 Direction both" in irc_blocks
         assert 'Hess_Filename "ts.hess"' in irc_blocks
+        assert "InitHess read" in irc_blocks
+
+        _, irc_blocks = mechanism_input(fake_orca, task="irc")
+        assert "InitHess calc_numfreq" in irc_blocks
 
     def test_scan_coordinate_is_put_in_the_geom_block(self, fake_orca: Path) -> None:
         _, blocks = mechanism_input(
@@ -1043,6 +1071,185 @@ def _write_completed_stage(root: Path, name: str, output: str) -> None:
     directory = root / name
     directory.mkdir(parents=True)
     (directory / "orca.out").write_text(output)
+
+
+@pytest.fixture
+def staged_orca(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stand in for ORCA in the compound job, and record the stages it runs.
+
+    The input is written by ASE, as in a real run, and the output is whichever
+    captured one the stage would have produced.
+    """
+    ran: list[str] = []
+
+    class StagedOrca(Calculator):
+        implemented_properties = ["energy"]
+
+        def __init__(self, directory: Path, profile: Any, **parameters: Any) -> None:
+            super().__init__()
+            self.where, self.settings = Path(directory), parameters
+
+        def calculate(self, atoms: Atoms, *args: Any, **kwargs: Any) -> None:
+            stage = self.where.name
+            ran.append(stage)
+            write_orca(self.where / "orca.inp", atoms, self.settings)
+            output = {"opt": FREQ_OUT, "mp2": RIMP2_OUT, "cc": DLPNO_OUT}
+            (self.where / "orca.out").write_text(output[stage.split("_")[0]])
+            self.results = {"energy": 0.0}
+
+    monkeypatch.setattr(tools_orca, "ORCA", StagedOrca)
+    return ran
+
+
+class TestOrcaGoldStandardInputs:
+    """What the compound job asks ORCA for, and what it accepts back."""
+
+    @staticmethod
+    def simple(root: Path, stage: str) -> list[str]:
+        """The ``!`` line a stage was given, as words."""
+        return (root / stage / "orca.inp").read_text().splitlines()[0].split()
+
+    @pytest.mark.parametrize(
+        "family, small, large",
+        [
+            ("cc", "cc-pVTZ", "cc-pVQZ"),
+            ("aug-cc", "aug-cc-pVTZ", "aug-cc-pVQZ"),
+            ("def2", "def2-TZVPP", "def2-QZVPP"),
+        ],
+    )
+    def test_each_correlated_stage_names_its_fitting_basis(
+        self,
+        fake_orca: Path,
+        staged_orca: list[str],
+        water: Atoms,
+        tmp_path: Path,
+        family: str,
+        small: str,
+        large: str,
+    ) -> None:
+        orca_gold_standard(
+            water, tmp_path, orca_path=fake_orca, basis_family=family, verbose=False
+        )
+
+        assert staged_orca == ["opt", "mp2_3", "mp2_4", "cc_3"]
+        for stage, basis in (("mp2_3", small), ("mp2_4", large), ("cc_3", small)):
+            assert self.simple(tmp_path, stage)[2:4] == [basis, f"{basis}/C"]
+
+    def test_a_named_fitting_basis_is_used_instead(
+        self, fake_orca: Path, staged_orca: list[str], water: Atoms, tmp_path: Path
+    ) -> None:
+        orca_gold_standard(
+            water, tmp_path, orca_path=fake_orca, aux_basis="AutoAux", verbose=False
+        )
+
+        words = self.simple(tmp_path, "mp2_4")
+        assert "AutoAux" in words and "cc-pVQZ/C" not in words
+
+    @pytest.mark.parametrize(
+        "opt_method, numerical", [("gfn2-xtb", True), ("r2SCAN-3c", False)]
+    )
+    def test_the_saddle_search_starts_from_a_hessian_the_method_has(
+        self,
+        fake_orca: Path,
+        staged_orca: list[str],
+        water: Atoms,
+        tmp_path: Path,
+        opt_method: str,
+        numerical: bool,
+    ) -> None:
+        orca_gold_standard(
+            water,
+            tmp_path,
+            orca_path=fake_orca,
+            opt_method=opt_method,
+            transition_state=True,
+            verbose=False,
+        )
+
+        written = (tmp_path / "opt" / "orca.inp").read_text()
+        assert "Calc_Hess true" in written
+        assert ("NumHess true" in written) is numerical
+
+    def test_a_finished_job_is_picked_up_with_other_resources(
+        self, fake_orca: Path, staged_orca: list[str], water: Atoms, tmp_path: Path
+    ) -> None:
+        first = orca_gold_standard(water, tmp_path, orca_path=fake_orca, verbose=False)
+        staged_orca.clear()
+
+        again = orca_gold_standard(
+            water,
+            tmp_path,
+            orca_path=fake_orca,
+            n_procs=8,
+            maxcore=9000,
+            verbose=False,
+        )
+        assert staged_orca == []
+        assert again.e_total == first.e_total
+
+    @pytest.mark.parametrize(
+        "change, message",
+        [
+            ({"charge": 1}, "has charge 0 and multiplicity 1, not 1 and 1"),
+            ({"multiplicity": 3}, "not 0 and 3"),
+            ({"opt_method": "PBEh-3c"}, "was run as '! r2SCAN-3c"),
+            ({"solvent": "water"}, r"CPCM\(water\)"),
+        ],
+    )
+    def test_other_settings_are_not_answered_with_the_old_energies(
+        self,
+        fake_orca: Path,
+        staged_orca: list[str],
+        water: Atoms,
+        tmp_path: Path,
+        change: dict[str, Any],
+        message: str,
+    ) -> None:
+        orca_gold_standard(water, tmp_path, orca_path=fake_orca, verbose=False)
+        staged_orca.clear()
+
+        with pytest.raises(ValueError, match=message):
+            orca_gold_standard(
+                water, tmp_path, orca_path=fake_orca, verbose=False, **change
+            )
+        assert staged_orca == []
+
+    def test_another_molecule_is_not_answered_with_the_old_energies(
+        self, fake_orca: Path, staged_orca: list[str], water: Atoms, tmp_path: Path
+    ) -> None:
+        orca_gold_standard(water, tmp_path, orca_path=fake_orca, verbose=False)
+        staged_orca.clear()
+
+        stretched = water.copy()
+        stretched.positions[1] *= 1.1
+        renamed = water.copy()
+        renamed.symbols[0] = "S"
+        for other in (stretched, renamed):
+            with pytest.raises(ValueError, match="different geometry"):
+                orca_gold_standard(other, tmp_path, orca_path=fake_orca, verbose=False)
+        assert staged_orca == []
+
+        orca_gold_standard(
+            stretched, tmp_path, orca_path=fake_orca, reuse=False, verbose=False
+        )
+        assert staged_orca == ["opt", "mp2_3", "mp2_4", "cc_3"]
+
+    def test_imaginary_modes_are_those_of_the_final_structure(
+        self, fake_orca: Path, water: Atoms, tmp_path: Path
+    ) -> None:
+        guess = FREQ_OUT.partition("Electronic energy")[0].replace("523.44", "911.00")
+        _write_completed_stage(tmp_path, "opt", guess + FREQ_OUT)
+        for name, output in (
+            ("mp2_3", RIMP2_OUT),
+            ("mp2_4", RIMP2_OUT),
+            ("cc_3", DLPNO_OUT),
+        ):
+            _write_completed_stage(tmp_path, name, output)
+
+        result = orca_gold_standard(
+            water, tmp_path, orca_path=fake_orca, transition_state=True, verbose=False
+        )
+        assert result.imaginary_frequencies == [-523.44]
 
 
 class TestOrcaGoldStandard:

@@ -9,7 +9,7 @@ interior images of a band across a pool of them.
 `optimise_geom` and `optimise_reactant_product` take the same `use_socket`,
 `socket_port`, `socket_unixsocket` and `socket_log` arguments. With
 `use_socket=True`, `calc` is driven through an ASE
-[`SocketIOCalculator`](https://wiki.fysik.dtu.dk/ase/ase/calculators/socketio/socketio.html)
+[`SocketIOCalculator`](https://docs.ase-lib.org/ase/calculators/socketio/socketio.html)
 instead of being called directly, so the external program launches once and
 stays running for every BFGS step instead of restarting on each one:
 
@@ -38,15 +38,15 @@ plot_neb(images, EMT(), smooth=True)
 
 Images read back from a trajectory already carry their energies, so `plot_neb`
 reuses them and only falls back to the calculator you pass for images that have
-none. One thing they do not carry is `info["converged"]`, which is written onto
-the images `optimise_neb` returns rather than into the trajectory itself.
+none. What they do not carry is whether the band converged: `optimise_neb` writes
+that into `info["converged"]` on the images it returns, not into the trajectory.
 
 ## Running the images in parallel
 
 `prepare_neb` walks the band one image at a time, so a seven-image band costs
 five sequential energy evaluations per step. That is fine for EMT and painful
 for DFT. `prepare_parallel_neb` gives each interior image its own
-[socket calculator](https://ase-lib.org/ase/calculators/socketio/socketio.html)
+[socket calculator](https://docs.ase-lib.org/ase/calculators/socketio/socketio.html)
 and asks ASE to spread the band over threads. Each thread blocks waiting on its
 own socket while the external code works, which releases the GIL, so the
 calculations genuinely overlap and a step costs about as much as its slowest

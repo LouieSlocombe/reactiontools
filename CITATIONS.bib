@@ -2,9 +2,9 @@
   author  = {Slocombe, Louie},
   title   = {{reactiontools}: tools for transition-state and NEB calculations},
   url     = {https://github.com/LouieSlocombe/reactiontools},
-  version = {1.0.0},
+  version = {1.1.0},
   year    = {2026},
-  license = {MIT}
+  license = {MIT AND LGPL-3.0-or-later}
 }
 
 @article{larsen2017atomic,
@@ -61,6 +61,18 @@
   doi     = {10.1103/PhysRevLett.100.020603}
 }
 
+@article{invernizzi2020rethinking,
+  author  = {Invernizzi, Michele and Parrinello, Michele},
+  title   = {Rethinking Metadynamics: From Bias Potentials to Probability Distributions},
+  journal = {The Journal of Physical Chemistry Letters},
+  volume  = {11},
+  number  = {7},
+  pages   = {2731--2736},
+  year    = {2020},
+  doi     = {10.1021/acs.jpclett.0c00497},
+  note    = {OPES, the \texttt{OPES\_METAD} action}
+}
+
 @article{hermes2022sella,
   author  = {Hermes, Eric D. and Sargsyan, Khachik and Najm, Habib N. and Z{\'a}dor, Judit},
   title   = {Sella, an Open-Source Automation-Friendly Molecular Saddle Point Optimizer},
@@ -103,7 +115,7 @@
   pages   = {9901--9904},
   year    = {2000},
   doi     = {10.1063/1.1329672},
-  note    = {\texttt{climb=True} in \texttt{qm.prepare\_neb}}
+  note    = {\texttt{climb=True} in \texttt{prepare\_neb}}
 }
 
 @article{smidstrup2014improved,
@@ -115,7 +127,7 @@
   pages   = {214106},
   year    = {2014},
   doi     = {10.1063/1.4878664},
-  note    = {IDPP interpolation; the \texttt{geo\_int=False} branch of \texttt{qm.prepare\_neb}}
+  note    = {IDPP interpolation; the \texttt{geo\_int=False} branch of \texttt{prepare\_neb}}
 }
 
 @book{nocedal2006numerical,
@@ -131,7 +143,7 @@
 
 
 % =====================================================================
-% Analysis, trajectory handling and plotting
+% Electronic structure: ORCA and the methods it is asked for
 % =====================================================================
 
 @article{neese2012orca,
@@ -177,7 +189,7 @@
   pages   = {e202500393},
   year    = {2025},
   doi     = {10.1002/anie.202500393},
-  note    = {\texttt{qm.orca\_calculate\_goat} conformer search}
+  note    = {\texttt{orca\_calculate\_goat} conformer search}
 }
 
 @article{furness2020r2scan,
@@ -200,7 +212,7 @@
   pages   = {064103},
   year    = {2021},
   doi     = {10.1063/5.0040021},
-  note    = {Default \texttt{xc} in \texttt{qm.orca\_calc\_preset}}
+  note    = {Default \texttt{xc} in \texttt{orca\_calc\_preset}}
 }
 
 @article{caldeweyher2019d4,
